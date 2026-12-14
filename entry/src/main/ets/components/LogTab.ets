@@ -64,6 +64,7 @@ export struct LogTab {
   @State fKw: string = '';
   @State visibleCount: number = 0;
   @State clearArmed: boolean = false;
+  @State filterOpen: boolean = false;
 
   private shotSource: ShotDataSource = new ShotDataSource();
   private clearTimerId: number = -1;
@@ -110,6 +111,15 @@ export struct LogTab {
     this.fTo = '';
     this.fKw = '';
     this.reloadShots();
+  }
+
+  private activeFilterCount(): number {
+    let n: number = 0;
+    if (this.fBean !== 'all') { n++; }
+    if (this.fStar > 0) { n++; }
+    if (this.fModeF !== 'all') { n++; }
+    if (this.lfTime !== 'all') { n++; }
+    return n;
   }
 
   private handleClearTap(): void {
@@ -199,116 +209,134 @@ export struct LogTab {
   filterHeader() {
     Column() {
       Column() {
-        Row() {
+        Row({ space: 6 }) {
           Column() {
             Text('调参时间线').fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-            Text(`共 ${this.totalShotsCount} 杯${this.visibleCount !== this.totalShotsCount ? ` · 筛出 ${this.visibleCount} 杯` : '（按豆分组统计见「豆仓」页）'}`)
+            Text(`共 ${this.totalShotsCount} 杯${this.visibleCount !== this.totalShotsCount ? ` · 筛出 ${this.visibleCount} 杯` : ''}`)
               .tinyText(this.t().faint).margin({ top: 2 })
           }
           .alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Button(this.clearArmed ? '再点确认清空' : '清空')
+
+          Button(this.activeFilterCount() > 0
+            ? `筛选(${this.activeFilterCount()}) ${this.filterOpen ? '▴' : '▾'}`
+            : `筛选 ${this.filterOpen ? '▴' : '▾'}`)
+            .softBtn(this.activeFilterCount() > 0 || this.filterOpen ? this.t().okbg : this.t().soft,
+              this.activeFilterCount() > 0 ? this.t().ok : this.t().brand, this.t().line)
+            .height(32).fontSize(12)
+            .onClick(() => {
+              this.filterOpen = !this.filterOpen;
+            })
+
+          Button(this.clearArmed ? '确认清空' : '清空')
             .softBtn(this.clearArmed ? this.t().warnbg : this.t().soft, this.t().danger, this.t().line)
+            .height(32).fontSize(12)
             .onClick(() => this.handleClearTap())
         }
         .width('100%')
 
-        Row({ space: 8 }) {
-          Column() {
-            Text('豆子').tinyText(this.t().muted).margin({ bottom: 3 })
-            Select(this.beanFilterOptions())
-              .selected(this.fBeanIndex())
-              .value(this.fBean === 'all' ? '全部豆子' : (this.fBean === '_none' ? '已删除豆子' : this.getBeanName(this.fBean)))
-              .height(34).font({ size: 12 })
-              .onSelect((i: number) => {
-                this.fBean = i === 0 ? 'all' : this.beanIdByIndex(i);
-                this.reloadShots();
-              })
+        Row({ space: 6 }) {
+          TextInput({ text: this.fKw, placeholder: '搜风味 / 缺陷 / 备注，多个词用空格隔开' })
+            .layoutWeight(1).height(36).fontSize(12.5).backgroundColor(this.t().field).borderRadius(7)
+            .onChange((v: string) => {
+              this.fKw = v;
+              this.reloadShots();
+            })
+          if (this.fKw !== '' || this.activeFilterCount() > 0) {
+            Button('重置')
+              .softBtn(this.t().soft, this.t().muted, this.t().line)
+              .height(36).fontSize(12)
+              .onClick(() => this.resetFilter())
           }
-          .layoutWeight(1).alignItems(HorizontalAlign.Start)
-
-          Column() {
-            Text('星级').tinyText(this.t().muted).margin({ bottom: 3 })
-            Select([{ value: '全部' }, { value: '≥5星' }, { value: '≥4星' }, { value: '≥3星' }, { value: '≥2星' }, { value: '≥1星' }])
-              .selected(this.fStar === 0 ? 0 : 6 - this.fStar)
-              .value(this.fStar === 0 ? '全部' : `≥${this.fStar}星`)
-              .height(34).font({ size: 12 })
-              .onSelect((i: number) => {
-                this.fStar = i === 0 ? 0 : 6 - i;
-                this.reloadShots();
-              })
-          }
-          .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        }
-        .width('100%').margin({ top: 10 })
-
-        Row({ space: 8 }) {
-          Column() {
-            Text('模式').tinyText(this.t().muted).margin({ bottom: 3 })
-            Select(this.modeFilterOptions())
-              .selected(this.fModeF === 'all' ? 0 : this.modes.indexOf(this.fModeF) + 1)
-              .value(this.fModeF === 'all' ? '全部模式' : this.fModeF)
-              .height(34).font({ size: 12 })
-              .onSelect((i: number) => {
-                this.fModeF = i === 0 ? 'all' : this.modes[i - 1];
-                this.reloadShots();
-              })
-          }
-          .layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Button('重置')
-            .softBtn(this.t().soft, this.t().muted, this.t().line)
-            .margin({ top: 16 })
-            .onClick(() => this.resetFilter())
         }
         .width('100%').margin({ top: 8 })
 
-        Row({ space: 8 }) {
-          Column() {
-            Text('时间').tinyText(this.t().muted).margin({ bottom: 3 })
-            Select([{ value: '全部时间' }, { value: '近 7 天' }, { value: '近 30 天' }, { value: '近 90 天' }, { value: '今年' }, { value: '自定义区间' }])
-              .selected(this.timeFilterIndex())
-              .value(this.timeFilterLabel())
-              .height(34).font({ size: 12 })
-              .onSelect((i: number) => {
-                this.lfTime = ['all', '7', '30', '90', 'year', 'custom'][i];
-                this.reloadShots();
-              })
+        if (this.filterOpen) {
+          Row({ space: 8 }) {
+            Column() {
+              Text('豆子').tinyText(this.t().muted).margin({ bottom: 3 })
+              Select(this.beanFilterOptions())
+                .selected(this.fBeanIndex())
+                .value(this.fBean === 'all' ? '全部豆子' : (this.fBean === '_none' ? '已删除豆子' : this.getBeanName(this.fBean)))
+                .height(34).font({ size: 12 })
+                .onSelect((i: number) => {
+                  this.fBean = i === 0 ? 'all' : this.beanIdByIndex(i);
+                  this.reloadShots();
+                })
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
+
+            Column() {
+              Text('星级').tinyText(this.t().muted).margin({ bottom: 3 })
+              Select([{ value: '全部' }, { value: '≥5星' }, { value: '≥4星' }, { value: '≥3星' }, { value: '≥2星' }, { value: '≥1星' }])
+                .selected(this.fStar === 0 ? 0 : 6 - this.fStar)
+                .value(this.fStar === 0 ? '全部' : `≥${this.fStar}星`)
+                .height(34).font({ size: 12 })
+                .onSelect((i: number) => {
+                  this.fStar = i === 0 ? 0 : 6 - i;
+                  this.reloadShots();
+                })
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
           }
-          .layoutWeight(1).alignItems(HorizontalAlign.Start)
+          .width('100%').margin({ top: 10 })
+
+          Row({ space: 8 }) {
+            Column() {
+              Text('模式').tinyText(this.t().muted).margin({ bottom: 3 })
+              Select(this.modeFilterOptions())
+                .selected(this.fModeF === 'all' ? 0 : this.modes.indexOf(this.fModeF) + 1)
+                .value(this.fModeF === 'all' ? '全部模式' : this.fModeF)
+                .height(34).font({ size: 12 })
+                .onSelect((i: number) => {
+                  this.fModeF = i === 0 ? 'all' : this.modes[i - 1];
+                  this.reloadShots();
+                })
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
+
+            Column() {
+              Text('时间').tinyText(this.t().muted).margin({ bottom: 3 })
+              Select([{ value: '全部时间' }, { value: '近 7 天' }, { value: '近 30 天' }, { value: '近 90 天' }, { value: '今年' }, { value: '自定义区间' }])
+                .selected(this.timeFilterIndex())
+                .value(this.timeFilterLabel())
+                .height(34).font({ size: 12 })
+                .onSelect((i: number) => {
+                  this.lfTime = ['all', '7', '30', '90', 'year', 'custom'][i];
+                  this.reloadShots();
+                })
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }
+          .width('100%').margin({ top: 8 })
 
           if (this.lfTime === 'custom') {
-            Column() {
-              Text('起').tinyText(this.t().muted).margin({ bottom: 3 })
-              TextInput({ text: this.fFrom, placeholder: 'YYYY-MM-DD' })
-                .height(36).fontSize(13).fontColor(this.t().ink)
-                .backgroundColor(this.t().field).borderRadius(7)
-                .onChange((v: string) => {
-                  this.fFrom = v;
-                  this.reloadShots();
-                })
+            Row({ space: 8 }) {
+              Column() {
+                Text('起').tinyText(this.t().muted).margin({ bottom: 3 })
+                TextInput({ text: this.fFrom, placeholder: 'YYYY-MM-DD' })
+                  .height(36).fontSize(13).fontColor(this.t().ink)
+                  .backgroundColor(this.t().field).borderRadius(7)
+                  .onChange((v: string) => {
+                    this.fFrom = v;
+                    this.reloadShots();
+                  })
+              }
+              .layoutWeight(1).alignItems(HorizontalAlign.Start)
+              Column() {
+                Text('止').tinyText(this.t().muted).margin({ bottom: 3 })
+                TextInput({ text: this.fTo, placeholder: 'YYYY-MM-DD' })
+                  .height(36).fontSize(13).fontColor(this.t().ink)
+                  .backgroundColor(this.t().field).borderRadius(7)
+                  .onChange((v: string) => {
+                    this.fTo = v;
+                    this.reloadShots();
+                  })
+              }
+              .layoutWeight(1).alignItems(HorizontalAlign.Start)
             }
-            .layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Column() {
-              Text('止').tinyText(this.t().muted).margin({ bottom: 3 })
-              TextInput({ text: this.fTo, placeholder: 'YYYY-MM-DD' })
-                .height(36).fontSize(13).fontColor(this.t().ink)
-                .backgroundColor(this.t().field).borderRadius(7)
-                .onChange((v: string) => {
-                  this.fTo = v;
-                  this.reloadShots();
-                })
-            }
-            .layoutWeight(1).alignItems(HorizontalAlign.Start)
+            .width('100%').margin({ top: 8 })
           }
         }
-        .width('100%').margin({ top: 8 })
-
-        TextInput({ text: this.fKw, placeholder: '搜风味 / 缺陷 / 备注，多个词用空格隔开' })
-          .height(36).fontSize(12.5).backgroundColor(this.t().field).borderRadius(7)
-          .margin({ top: 8 })
-          .onChange((v: string) => {
-            this.fKw = v;
-            this.reloadShots();
-          })
       }
       .cardBox(this.t().card, this.t().line)
 
@@ -318,15 +346,7 @@ export struct LogTab {
         this.chipBtn('同豆上一杯', this.cmpBase !== 'base', () => this.onChangeCmpBase('prev'))
         this.chipBtn('本豆基线', this.cmpBase === 'base', () => this.onChangeCmpBase('base'))
       }
-      .width('100%').padding({ left: 4, right: 4 }).margin({ bottom: 6 })
-
-      if (this.totalShotsCount === 0) {
-        Text('还没有记录。保存一杯后这里会出现调参时间线。')
-          .tinyText(this.t().muted).width('100%').padding(16)
-      } else if (this.visibleCount === 0) {
-        Text('没有符合筛选条件的记录。点「重置」看全部。')
-          .tinyText(this.t().muted).width('100%').padding(16)
-      }
+      .width('100%').padding({ left: 4, right: 4 }).margin({ bottom: 4 })
     }
     .width('100%')
   }
@@ -406,26 +426,38 @@ export struct LogTab {
 
   build() {
     Column() {
-      List() {
-        ListItemGroup({ header: this.filterHeader() }) {
-          LazyForEach(this.shotSource, (r: Shot) => {
-            ListItem() {
-              this.logCard(r)
-            }
-          }, (r: Shot) => `${r.id}-${r.updatedAt}-${this.cmpBase}`)
+      Column() {
+        this.filterHeader()
+
+        if (this.totalShotsCount === 0) {
+          Text('还没有记录。保存一杯后这里会出现调参时间线。')
+            .tinyText(this.t().muted).width('100%').padding(16)
+        } else if (this.visibleCount === 0) {
+          Text('没有符合筛选条件的记录。点「重置」看全部。')
+            .tinyText(this.t().muted).width('100%').padding(16)
+        } else {
+          List() {
+            LazyForEach(this.shotSource, (r: Shot) => {
+              ListItem() {
+                this.logCard(r)
+              }
+            }, (r: Shot) => `${r.id}-${r.updatedAt}-${this.cmpBase}`)
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .lanes(this.isWide ? 2 : 1, 10)
+          .cachedCount(6)
+          .scrollBar(BarState.Off)
+          .padding({ bottom: 14 })
         }
       }
       .width('100%')
       .height('100%')
-      .lanes(this.isWide ? 2 : 1, 10)
-      .cachedCount(6)
-      .scrollBar(BarState.Off)
       .constraintSize({ maxWidth: this.isWide ? 1160 : 1200 })
       .padding({
         left: this.isWide ? 22 : 12,
         right: this.isWide ? 22 : 12,
-        top: this.isWide ? 18 : 12,
-        bottom: 14
+        top: this.isWide ? 18 : 12
       })
     }
     .width('100%')

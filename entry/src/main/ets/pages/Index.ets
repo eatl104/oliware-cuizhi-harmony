@@ -415,8 +415,6 @@ struct Index {
       this.rememberBeanColor(draft.color);
       this.beanFormOpen = false;
       this.commitDoc(true, false);
-      this.editTargetShot = null;
-      this.brewLoadRev = this.brewLoadRev + 1;
       this.toast('咖啡豆档案已保存');
     } else {
       this.doc.beans = [...this.doc.beans, saved];
@@ -455,8 +453,6 @@ struct Index {
           b.updatedAt = Date.now();
           this.commitDoc(false, false);
           onUpdated(b);
-          this.editTargetShot = null;
-          this.brewLoadRev = this.brewLoadRev + 1;
           this.toast(`已把「${b.name}」基线换成这杯`);
         }
       }
@@ -477,12 +473,21 @@ struct Index {
         value: '删除',
         fontColor: this.t().danger,
         action: () => {
+          const prevCurrent: Bean | null = this.currentBean();
+          const deletedCurrent: boolean = prevCurrent !== null && prevCurrent.id === b.id;
           this.doc.beans = this.doc.beans.filter((x: Bean): boolean => x.id !== b.id);
           this.doc.deleted = [...this.doc.deleted, { id: b.id, kind: 'bean', at: Date.now() }];
-          this.beanIdx = Math.max(0, Math.min(this.beanIdx, this.doc.beans.length - 1));
+          if (!deletedCurrent && prevCurrent !== null) {
+            const keepIdx: number = this.doc.beans.findIndex((x: Bean): boolean => x.id === prevCurrent.id);
+            this.beanIdx = keepIdx >= 0 ? keepIdx : Math.max(0, Math.min(this.beanIdx, this.doc.beans.length - 1));
+          } else {
+            this.beanIdx = Math.max(0, Math.min(this.beanIdx, this.doc.beans.length - 1));
+          }
           this.commitDoc(false, false);
-          this.editTargetShot = null;
-          this.brewLoadRev = this.brewLoadRev + 1;
+          if (deletedCurrent) {
+            this.editTargetShot = null;
+            this.brewLoadRev = this.brewLoadRev + 1;
+          }
           this.toast('已删除豆子');
         }
       }
@@ -583,8 +588,6 @@ struct Index {
     b.baseline = snapshotFromShot(r);
     b.updatedAt = Date.now();
     this.commitDoc(false, false);
-    this.editTargetShot = null;
-    this.brewLoadRev = this.brewLoadRev + 1;
     this.toast(`已把这杯设为「${b.name}」的基线`);
   }
 
@@ -609,6 +612,7 @@ struct Index {
     if (this.ctx === null) {
       return;
     }
+    const prevCurrent: Bean | null = this.currentBean();
     const out: SyncOutcome = await this.repo.importBackup(this.ctx, this.doc);
     if (out.ok && out.doc !== null) {
       this.doc = out.doc;
@@ -618,9 +622,17 @@ struct Index {
         syncSystemBarTheme(this.ctx, this.themeName);
       }
       this.nickInput = this.doc.nickname || '';
+      const keptIdx: number = prevCurrent !== null
+        ? this.doc.beans.findIndex((b: Bean): boolean => b.id === prevCurrent.id)
+        : -1;
+      if (keptIdx >= 0) {
+        this.beanIdx = keptIdx;
+      }
       this.rebuildAnalytics();
-      this.editTargetShot = null;
-      this.brewLoadRev = this.brewLoadRev + 1;
+      if (prevCurrent === null && this.doc.beans.length > 0 || (prevCurrent !== null && keptIdx < 0)) {
+        this.editTargetShot = null;
+        this.brewLoadRev = this.brewLoadRev + 1;
+      }
       this.scheduleSync();
     }
     if (out.message !== '') {
@@ -871,6 +883,13 @@ struct Index {
           isWide: this.isWide(),
           chartWidth: this.chartWidth(),
           beansCount: this.doc.beans.length,
+          hasCurrentBean: this.currentBean() !== null,
+          currentBeanName: this.currentBean() !== null ? (this.currentBean() as Bean).name : '',
+          currentBeanRoast: this.currentBean() !== null ? (this.currentBean() as Bean).roast : '中烘',
+          currentBeanRoastDate: this.currentBean() !== null ? (this.currentBean() as Bean).roastDate : '',
+          currentBeanImg: this.currentBean() !== null ? (this.currentBean() as Bean).img : '',
+          currentBeanShotCount: this.currentBean() !== null
+            ? (this.analytics.shotsByBean.get((this.currentBean() as Bean).id) || []).length : 0,
           presetId: this.doc.presetId,
           cmpBase: this.doc.cmpBase,
           espressoName: this.doc.machine.espresso,

@@ -53,6 +53,12 @@ export struct BrewTab {
   @Prop isWide: boolean = false;
   @Prop chartWidth: number = 280;
   @Prop beansCount: number = 0;
+  @Prop hasCurrentBean: boolean = false;
+  @Prop currentBeanName: string = '';
+  @Prop currentBeanRoast: string = '中烘';
+  @Prop currentBeanRoastDate: string = '';
+  @Prop currentBeanImg: string = '';
+  @Prop currentBeanShotCount: number = 0;
   @Prop presetId: string = 'kd360x';
   @Prop cmpBase: string = 'prev';
   @Prop espressoName: string = '';
@@ -282,6 +288,10 @@ export struct BrewTab {
   }
 
   private diffLine(): string {
+    // 显式依赖 rev，确保保存新记录或刷新基线后对比文案立刻重算
+    if (this.rev < 0) {
+      return '';
+    }
     const b: Bean | null = this.getCurrentBean();
     if (b === null) {
       return '先到「豆仓」页新建一支咖啡豆，就能开始记录';
@@ -682,7 +692,7 @@ export struct BrewTab {
           .layoutWeight(1).alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        Text(preBarHint(this.getCurrentBean() !== null ? (this.getCurrentBean() as Bean).roast : '中烘', this.fPreMode))
+        Text(preBarHint(this.hasCurrentBean ? this.currentBeanRoast : '中烘', this.fPreMode))
           .tinyText(this.t().ok).margin({ top: 6 })
         Text('预浸档位和数值在上方「基础参数」里，默认沿用上次填的。')
           .tinyText(this.t().faint).margin({ top: 2 })
@@ -1030,7 +1040,7 @@ export struct BrewTab {
       Column() {
         Column() {
           this.cardTitle('这一杯用哪支豆', (this.grinderName || '磨豆机').split(' · ')[0])
-          if (this.beansCount === 0 || this.getCurrentBean() === null) {
+          if (this.beansCount === 0 || !this.hasCurrentBean) {
             Text('还没有咖啡豆档案').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
             Text('请到「豆仓」页新建一支，再回来记录')
               .tinyText(this.t().muted).margin({ top: 3 })
@@ -1040,16 +1050,16 @@ export struct BrewTab {
               .onClick(() => this.onOpenNewBean())
           } else {
             Row() {
-              if ((this.getCurrentBean() as Bean).img !== '') {
-                Image((this.getCurrentBean() as Bean).img)
+              if (this.currentBeanImg !== '') {
+                Image(this.currentBeanImg)
                   .width(46).height(46).borderRadius(7).objectFit(ImageFit.Cover)
                   .margin({ right: 10 })
               }
               Column() {
-                Text((this.getCurrentBean() as Bean).name)
+                Text(this.currentBeanName)
                   .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(`${(this.getCurrentBean() as Bean).roast} · 烘焙 ${(this.getCurrentBean() as Bean).roastDate} · 本机 ${this.getBeanShots((this.getCurrentBean() as Bean).id).length} 杯`)
+                Text(`${this.currentBeanRoast} · 烘焙 ${this.currentBeanRoastDate} · 本机 ${this.currentBeanShotCount} 杯`)
                   .tinyText(this.t().faint).margin({ top: 2 })
               }
               .alignItems(HorizontalAlign.Start).layoutWeight(1)
@@ -1064,8 +1074,8 @@ export struct BrewTab {
             .width('100%')
 
             AgeProgressBar({
-              roast: (this.getCurrentBean() as Bean).roast,
-              roastDate: (this.getCurrentBean() as Bean).roastDate,
+              roast: this.currentBeanRoast,
+              roastDate: this.currentBeanRoastDate,
               themeName: this.themeName
             })
 
