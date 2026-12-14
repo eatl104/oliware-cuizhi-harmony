@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "家用意式萃取记录：豆子、参数、评分，离线可用并同步到 NAS。"
+    },
+    {
+      "name": "perm_bt_reason",
+      "value": "连接 BOOKOO 咖啡秤，自动记录粉重、液重与流量"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "萃志 主界面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "萃志"
+    }
+  ]
+}
