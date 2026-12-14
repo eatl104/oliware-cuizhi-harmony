@@ -95,6 +95,8 @@ export struct BoardTab {
       Text(`粉液比 ${derive(best.dose, best.yield, best.time).ratio} · 预浸 ${preShort(best.pre)}`)
         .tinyText(this.t().faint).margin({ top: 2 })
     }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
     .padding({ top: 8, bottom: 8 })
     .border({ width: { bottom: 1 }, color: this.t().line })
     .onClick(() => this.onOpenDetail(best.id))
