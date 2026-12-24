@@ -38,7 +38,7 @@ function softBtn(bg: string, ink: string, line: string) {
 @Component
 export struct BeansTab {
   @Prop rev: number = 0;
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop allBeans: Bean[] = [];
   @Prop stock: StockSummary = { packs: 0, grams: 0, cap: 0, pct: 0 };
@@ -60,6 +60,7 @@ export struct BeansTab {
   };
   onNewBean: () => void = () => {};
   onEditBean: (b: Bean) => void = () => {};
+  onRepurchaseBean: (b: Bean) => void = () => {};
   onCalibrateBean: (b: Bean) => void = () => {};
   onDeleteBean: (b: Bean) => void = () => {};
   onSelectPreset: (id: string) => void = () => {};
@@ -253,7 +254,7 @@ export struct BeansTab {
   beanToolbar() {
     Row({ space: 8 }) {
       TextInput({ text: this.beanSearch, placeholder: '搜豆名 / 烘焙商 / 产地' })
-        .height(42).fontSize(13)
+        .height(42).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().card)
         .borderRadius(21)
         .border({ width: 1, color: this.t().line })
@@ -313,13 +314,13 @@ export struct BeansTab {
       Row({ space: 8 }) {
         Button('专享\nKD-360X + DF64V3')
           .layoutWeight(1).height(48).fontSize(11.5)
-          .fontColor(this.presetId === 'kd360x' ? '#FFFFFF' : this.t().ink)
+          .fontColor(this.presetId === 'kd360x' ? this.t().onBrand : this.t().ink)
           .backgroundColor(this.presetId === 'kd360x' ? this.t().brand : this.t().soft)
           .borderRadius(8)
           .onClick(() => this.onSelectPreset('kd360x'))
         Button('通用\n任意意式机')
           .layoutWeight(1).height(48).fontSize(11.5)
-          .fontColor(this.presetId === 'generic' ? '#FFFFFF' : this.t().ink)
+          .fontColor(this.presetId === 'generic' ? this.t().onBrand : this.t().ink)
           .backgroundColor(this.presetId === 'generic' ? this.t().brand : this.t().soft)
           .borderRadius(8)
           .onClick(() => this.onSelectPreset('generic'))
@@ -327,13 +328,15 @@ export struct BeansTab {
       .width('100%')
 
       TextInput({ text: this.espressoName, placeholder: '咖啡机' })
-        .height(36).fontSize(12.5).backgroundColor(this.t().field).borderRadius(7)
+        .height(36).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .backgroundColor(this.t().field).borderRadius(7)
         .margin({ top: 8 })
         .onChange((v: string) => {
           this.onChangeMachine(v, this.grinderName);
         })
       TextInput({ text: this.grinderName, placeholder: '磨豆机 / 刀盘' })
-        .height(36).fontSize(12.5).backgroundColor(this.t().field).borderRadius(7)
+        .height(36).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .backgroundColor(this.t().field).borderRadius(7)
         .margin({ top: 6 })
         .onChange((v: string) => {
           this.onChangeMachine(this.espressoName, v);
@@ -358,7 +361,7 @@ export struct BeansTab {
 
       Row({ space: 6 }) {
         TextInput({ text: this.newMode, placeholder: '新模式名，如：低温长萃' })
-          .layoutWeight(1).height(34).fontSize(12)
+          .layoutWeight(1).height(34).fontSize(12).fontColor(this.t().ink).placeholderColor(this.t().faint)
           .backgroundColor(this.t().field).borderRadius(7)
           .onChange((v: string) => {
             this.newMode = v;
@@ -443,7 +446,7 @@ export struct BeansTab {
               .fontSize(13).fontColor(this.t().muted).textAlign(TextAlign.Center)
               .margin({ top: 6 })
             Button('新建第一支咖啡豆')
-              .width(220).height(44).fontSize(14).fontColor('#FFFFFF')
+              .width(220).height(44).fontSize(14).fontColor(this.t().onBrand)
               .backgroundColor(this.t().brand).borderRadius(21)
               .margin({ top: 18, bottom: 24 })
               .onClick(() => this.onNewBean())
@@ -470,6 +473,7 @@ export struct BeansTab {
                 deckScrollLock: $deckScrollLock,
                 getUsage: this.getUsage,
                 onEditBean: this.onEditBean,
+                onRepurchaseBean: this.onRepurchaseBean,
                 onCalibrateBean: this.onCalibrateBean,
                 onDeleteBean: this.onDeleteBean
               })
@@ -487,6 +491,7 @@ export struct BeansTab {
             deckScrollLock: $deckScrollLock,
             getUsage: this.getUsage,
             onEditBean: this.onEditBean,
+            onRepurchaseBean: this.onRepurchaseBean,
             onCalibrateBean: this.onCalibrateBean,
             onDeleteBean: this.onDeleteBean
           })

@@ -6,7 +6,7 @@ import { ScanResult } from '../data/BeanScan';
 import {
   Bean, BEAN_COLORS, BEAN_LIFE_STATUSES, COUNTRIES, DEFAULT_BASE, PROCESSES, ROASTS, Snapshot
 } from './Model';
-import { copySnapshot, daysSince, fmtN, num, restWindow, todayIso, Usage, uuid } from './Logic';
+import { copySnapshot, daysSince, fmtN, normalizeBatches, num, restWindow, syncActiveBatchFromBean, todayIso, Usage, uuid } from './Logic';
 
 export interface BeanDraft {
   /** 空串表示新建，非空表示正在编辑的豆子 ID */
@@ -283,7 +283,7 @@ export function buildBeanFromDraft(
     base.time = d.time.trim();
     base.mode = d.mode;
     const packLeftChanged: boolean = (existingBean.packLeft || '') !== d.packLeft.trim();
-    return {
+    const updated: Bean = {
       id: existingBean.id,
       name: d.name.trim(),
       roast: d.roast,
@@ -309,8 +309,11 @@ export function buildBeanFromDraft(
       lifeStatus: d.life,
       favorite: d.favorite,
       cardColor: d.color,
-      cardStyle: d.style
+      cardStyle: d.style,
+      batches: normalizeBatches(existingBean.batches)
     };
+    syncActiveBatchFromBean(updated);
+    return updated;
   }
   const src: Snapshot = d.from === 'copy' && currentBean !== null ? currentBean.baseline : DEFAULT_BASE;
   return {

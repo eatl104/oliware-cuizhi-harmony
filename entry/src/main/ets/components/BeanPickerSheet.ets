@@ -28,7 +28,7 @@ export struct BeanPickerSheet {
   @Prop beans: Bean[] = [];
   @Prop recentIds: string[] = [];
   @Prop currentBeanId: string = '';
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
 
   getUsage: (b: Bean) => Usage = (): Usage => {
@@ -130,7 +130,7 @@ export struct BeanPickerSheet {
   sidebar() {
     Column() {
       TextInput({ text: this.pickerSearch, placeholder: '搜豆名 / 品牌 / 产区 / 风味' })
-        .height(44).fontSize(13)
+        .height(44).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field)
         .borderRadius(10)
         .border({ width: 1, color: this.t().line })
@@ -145,7 +145,7 @@ export struct BeanPickerSheet {
           ForEach(PICKER_FILTERS, (f: string) => {
             Text(f)
               .fontSize(12)
-              .fontColor(this.pickerFilter === f ? '#FFFFFF' : this.t().muted)
+              .fontColor(this.pickerFilter === f ? this.t().onBrand : this.t().muted)
               .backgroundColor(this.pickerFilter === f ? this.t().brand : this.t().card)
               .border({ width: 1, color: this.pickerFilter === f ? this.t().brand : this.t().line })
               .borderRadius(18).height(36).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)

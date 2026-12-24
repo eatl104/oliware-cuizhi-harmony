@@ -1,7 +1,7 @@
 import {
-  AppDoc, Bean, BeanUsageRow, CmpRow, DEFAULT_BASE, FlowSample, LogFilter, MachineCombo,
-  PRESETS, Preset, SENS, Sensory, Seg, ScreenProfile, ScreenSample, Shot, Snapshot, StockSummary,
-  TasteCount, Taster, Tombstone, sensorOf, zeroSensory
+  APPNAME, AUTHOR, AppDoc, Bean, BeanBatch, BeanUsageRow, CmpRow, DEFAULT_BASE, FlowSample, LogFilter, Machine,
+  MachineCombo, PRESETS, Preset, SCHEMA, SENS, Sensory, Seg, ScreenProfile, ScreenSample, Shot,
+  Snapshot, StockSummary, TasteCount, Taster, Tombstone, sensorOf, zeroSensory
 } from './Model';
 
 export interface Derived {
@@ -482,13 +482,206 @@ export function preBarHint(roast: string, mode: string): string {
   return '建议：中烘 4–8 s';
 }
 
+export function copyBeanBatch(batch: BeanBatch): BeanBatch {
+  const out: BeanBatch = {
+    id: (batch.id || '').trim() || uuid(),
+    roastDate: batch.roastDate || todayIso(),
+    packG: batch.packG || '',
+    packPrice: batch.packPrice || '',
+    packLeft: batch.packLeft === undefined || batch.packLeft === null ? '' : batch.packLeft,
+    packLeftAt: batch.packLeftAt || '',
+    openedAt: batch.openedAt || new Date().toISOString()
+  };
+  if (typeof batch.finishedAt === 'string' && batch.finishedAt.trim() !== '') {
+    out.finishedAt = batch.finishedAt.trim();
+  }
+  if (typeof batch.note === 'string' && batch.note.trim() !== '') {
+    out.note = batch.note.trim();
+  }
+  return out;
+}
+
+export function normalizeBatches(batches: BeanBatch[] | undefined): BeanBatch[] | undefined {
+  if (!Array.isArray(batches) || batches.length === 0) {
+    return undefined;
+  }
+  const out: BeanBatch[] = [];
+  const seen: Set<string> = new Set<string>();
+  batches.forEach((item: BeanBatch) => {
+    if (item === null || item === undefined || typeof item !== 'object') {
+      return;
+    }
+    const c: BeanBatch = copyBeanBatch(item);
+    if (!seen.has(c.id)) {
+      seen.add(c.id);
+      out.push(c);
+    }
+  });
+  return out.length > 0 ? out : undefined;
+}
+
+export function activeBatchOf(b: Bean | null | undefined): BeanBatch | null {
+  if (b === null || b === undefined || !Array.isArray(b.batches) || b.batches.length === 0) {
+    return null;
+  }
+  for (let i: number = b.batches.length - 1; i >= 0; i--) {
+    if (!b.batches[i].finishedAt) {
+      return b.batches[i];
+    }
+  }
+  return b.batches[b.batches.length - 1];
+}
+
+export function batchCountOf(b: Bean | null | undefined): number {
+  if (b === null || b === undefined || !Array.isArray(b.batches) || b.batches.length === 0) {
+    return 1;
+  }
+  return b.batches.length;
+}
+
+export function batchOfShot(b: Bean | null | undefined, shot: Shot): BeanBatch | null {
+  if (b === null || b === undefined || !Array.isArray(b.batches) || b.batches.length === 0) {
+    return null;
+  }
+  if (shot.batchId && shot.batchId.trim() !== '') {
+    const hit: BeanBatch | undefined = b.batches.find((x: BeanBatch): boolean => x.id === shot.batchId);
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
+  const ct: number = new Date(shot.createdAt).getTime();
+  if (!isNaN(ct)) {
+    let matched: BeanBatch | null = null;
+    for (let i: number = 0; i < b.batches.length; i++) {
+      const openMs: number = new Date(b.batches[i].openedAt).getTime();
+      if (!isNaN(openMs) && openMs <= ct) {
+        matched = b.batches[i];
+      }
+    }
+    if (matched !== null) {
+      return matched;
+    }
+  }
+  return b.batches[0];
+}
+
+export function shotBeanAge(b: Bean | null | undefined, shot: Shot): number {
+  const batch: BeanBatch | null = batchOfShot(b, shot);
+  if (batch !== null && batch.roastDate) {
+    return ageOn(batch.roastDate, shot.createdAt);
+  }
+  if (b !== null && b !== undefined && Array.isArray(b.batches) && b.batches.length > 1 && shot.beanAge >= 0) {
+    return shot.beanAge;
+  }
+  if (b !== null && b !== undefined && b.roastDate) {
+    return ageOn(b.roastDate, shot.createdAt);
+  }
+  return shot.beanAge || 0;
+}
+
+export function syncActiveBatchFromBean(b: Bean): void {
+  const active: BeanBatch | null = activeBatchOf(b);
+  if (active === null) {
+    return;
+  }
+  active.roastDate = b.roastDate || active.roastDate;
+  active.packG = b.packG || '';
+  active.packPrice = b.packPrice || '';
+  active.packLeft = b.packLeft === undefined || b.packLeft === null ? '' : b.packLeft;
+  active.packLeftAt = b.packLeftAt || '';
+}
+
+/**
+ * 在同一张豆卡下登记同款复购新批次：保留原豆卡 ID、风味、基线与历史记录，
+ * 把旧批次归档到 batches，新批次置为当前活跃批次并同步到顶层字段。
+ */
+export function addBeanBatch(
+  b: Bean,
+  roastDate: string,
+  packG: string,
+  packPrice: string,
+  note: string = '',
+  nowIso?: string
+): Bean {
+  const out: Bean = JSON.parse(JSON.stringify(b)) as Bean;
+  const now: string = nowIso && nowIso.trim() !== '' ? nowIso.trim() : new Date().toISOString();
+  const list: BeanBatch[] = [];
+  if (Array.isArray(out.batches) && out.batches.length > 0) {
+    out.batches.forEach((item: BeanBatch) => {
+      const c: BeanBatch = copyBeanBatch(item);
+      if (!c.finishedAt) {
+        c.finishedAt = now;
+      }
+      list.push(c);
+    });
+  } else {
+    const firstOpen: string = out.roastDate ? `${out.roastDate}T00:00:00.000Z` : now;
+    list.push({
+      id: `b1-${out.id}`,
+      roastDate: out.roastDate || todayIso(),
+      packG: out.packG || '',
+      packPrice: out.packPrice || '',
+      packLeft: out.packLeft || '',
+      packLeftAt: out.packLeftAt || '',
+      openedAt: firstOpen,
+      finishedAt: now
+    });
+  }
+  const rd: string = roastDate.trim() || todayIso();
+  const pg: string = packG.trim();
+  const pp: string = packPrice.trim();
+  const nextBatch: BeanBatch = {
+    id: uuid(),
+    roastDate: rd,
+    packG: pg,
+    packPrice: pp,
+    packLeft: '',
+    packLeftAt: '',
+    openedAt: now
+  };
+  if (note.trim() !== '') {
+    nextBatch.note = note.trim();
+  }
+  list.push(nextBatch);
+  out.batches = list;
+  out.roastDate = rd;
+  out.packG = pg;
+  out.packPrice = pp;
+  out.packLeft = '';
+  out.packLeftAt = '';
+  out.lifeStatus = '正在喝';
+  out.updatedAt = Date.now();
+  return out;
+}
+
 export function beanUsage(b: Bean, shots: Shot[]): Usage {
-  const pg: number = num(b.packG);
-  const pp: number = num(b.packPrice);
-  const calib: number = num(b.packLeft);
-  const calibAt: number = b.packLeftAt ? new Date(b.packLeftAt).getTime() : 0;
-  const isCalib: boolean = b.packLeft !== '' && b.packLeft !== null && !isNaN(calib) && calib >= 0;
-  const rows: Shot[] = shots.filter((r: Shot): boolean => r.beanId === b.id);
+  const active: BeanBatch | null = activeBatchOf(b);
+  const pgStr: string = active !== null ? active.packG : b.packG;
+  const ppStr: string = active !== null ? active.packPrice : b.packPrice;
+  const leftStr: string = active !== null ? active.packLeft : b.packLeft;
+  const leftAtStr: string = active !== null ? active.packLeftAt : b.packLeftAt;
+  const pg: number = num(pgStr);
+  const pp: number = num(ppStr);
+  const calib: number = num(leftStr);
+  const calibAt: number = leftAtStr ? new Date(leftAtStr).getTime() : 0;
+  const isCalib: boolean = leftStr !== '' && leftStr !== null && !isNaN(calib) && calib >= 0;
+  const activeOpenMs: number = active !== null && active.openedAt ? new Date(active.openedAt).getTime() : 0;
+  const rows: Shot[] = shots.filter((r: Shot): boolean => {
+    if (r.beanId !== b.id) {
+      return false;
+    }
+    if (active === null) {
+      return true;
+    }
+    if (r.batchId && r.batchId.trim() !== '') {
+      return r.batchId === active.id;
+    }
+    if (activeOpenMs > 0) {
+      const t: number = new Date(r.createdAt).getTime();
+      return !isNaN(t) && t >= activeOpenMs;
+    }
+    return true;
+  });
   let used: number = 0;
   let left: number = 0;
   let after: number = 0;
@@ -507,7 +700,7 @@ export function beanUsage(b: Bean, shots: Shot[]): Usage {
     });
     left = Math.max(0, pg - used);
   }
-  return { pg: pg, pp: pp, used: used, left: left, calib: isCalib, calibAt: b.packLeftAt || '', after: after };
+  return { pg: pg, pp: pp, used: used, left: left, calib: isCalib, calibAt: leftAtStr || '', after: after };
 }
 
 export function sensoryStr(s: Sensory | null): string {
@@ -517,7 +710,197 @@ export function sensoryStr(s: Sensory | null): string {
   return SENS.map((x) => `${x.label}${sensorOf(s, x.key) || '–'}`).join(' ');
 }
 
-export function filteredShots(shots: Shot[], f: LogFilter): Shot[] {
+export const PROFILE_ZH_MAP: Record<string, string> = {
+  'Manual Pressure': '手动压力',
+  'Manual Flow': '手动流量',
+  'Classic': '经典意式',
+  'Lever': '拉杆萃取',
+  'Bloom': '闷蒸',
+  'Manual': '手动'
+};
+
+export const FAULT_MAP: Record<number, string> = {
+  1: '水箱缺水',
+  2: '锅炉不加热',
+  3: '冲煮头不加热',
+  4: '蒸汽不加热',
+  5: '锅炉温度传感器故障',
+  6: '冲煮头温度传感器故障',
+  7: '蒸汽温度传感器故障',
+  8: '电源故障',
+  9: '锅炉过温保护'
+};
+
+export function faultText(code: number): string {
+  const hit: string | undefined = FAULT_MAP[code];
+  return hit !== undefined ? hit : `故障码 #${code}`;
+}
+
+export function sanitizeProfileAliases(raw: Record<string, string> | undefined | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (raw === undefined || raw === null || typeof raw !== 'object') {
+    return out;
+  }
+  const keys: string[] = Object.keys(raw);
+  for (let i: number = 0; i < keys.length; i++) {
+    const k: string = keys[i].trim();
+    if (k === '' || k === '__proto__' || k === 'constructor' || k === 'prototype') {
+      continue;
+    }
+    const vRaw: string = raw[keys[i]];
+    if (typeof vRaw === 'string') {
+      const v: string = vRaw.trim();
+      if (v !== '') {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 方案名称中文映射：
+ * 1) 精确匹配用户本地别名表；
+ * 2) 精确匹配内置 PROFILE_ZH_MAP；
+ * 3) 最长前缀匹配（固件后缀如 "Classic · 9bar" -> "经典意式 · 9bar"）。
+ */
+export function dispProfileName(name: string, aliases?: Record<string, string>): string {
+  const raw: string = (name || '').trim();
+  if (raw === '') {
+    return '';
+  }
+  const merged: Record<string, string> = {};
+  Object.keys(PROFILE_ZH_MAP).forEach((k: string) => {
+    merged[k] = PROFILE_ZH_MAP[k];
+  });
+  if (aliases !== undefined && aliases !== null) {
+    const clean: Record<string, string> = sanitizeProfileAliases(aliases);
+    Object.keys(clean).forEach((k: string) => {
+      merged[k] = clean[k];
+    });
+  }
+  const exact: string | undefined = merged[raw];
+  if (exact !== undefined) {
+    return exact;
+  }
+  const prefixKeys: string[] = Object.keys(merged).sort((a: string, b: string): number => b.length - a.length);
+  for (let i: number = 0; i < prefixKeys.length; i++) {
+    const pk: string = prefixKeys[i];
+    if (raw.length > pk.length && raw.startsWith(pk)) {
+      const nextCh: string = raw.charAt(pk.length);
+      if (/[\s·\-(\/:]/.test(nextCh)) {
+        return `${merged[pk]}${raw.slice(pk.length)}`;
+      }
+    }
+  }
+  return raw;
+}
+
+export function shotProfileRaw(s: Shot): string {
+  if (s.curve && s.curve.trim() !== '') {
+    return s.curve.trim();
+  }
+  if (s.screenProfile !== undefined && s.screenProfile.mode && s.screenProfile.mode.trim() !== '') {
+    return s.screenProfile.mode.trim();
+  }
+  return '';
+}
+
+export function shotProfileLabel(s: Shot, aliases?: Record<string, string>): string {
+  const raw: string = shotProfileRaw(s);
+  if (raw === '') {
+    return '';
+  }
+  return dispProfileName(raw, aliases);
+}
+
+export function inferModeFromProfile(name: string): string {
+  const low: string = (name || '').toLowerCase();
+  if (low.indexOf('flow') >= 0 || low.indexOf('流') >= 0) {
+    return '变流';
+  }
+  if (low.indexOf('classic') >= 0 || low.indexOf('经典') >= 0) {
+    return '恒压';
+  }
+  return '变压';
+}
+
+export interface SingleShotExportDoc {
+  app: string;
+  author: string;
+  schema: string;
+  kind: string;
+  exportedAt: string;
+  updatedAt: number;
+  machine: Machine;
+  beans: Bean[];
+  shots: Shot[];
+  profileAliases?: Record<string, string>;
+}
+
+export function buildSingleShotExport(shot: Shot, bean: Bean | null, machine: Machine, aliases?: Record<string, string>): SingleShotExportDoc {
+  const rawProf: string = shotProfileRaw(shot);
+  const exportAliases: Record<string, string> = {};
+  if (rawProf !== '' && aliases !== undefined) {
+    const clean: Record<string, string> = sanitizeProfileAliases(aliases);
+    Object.keys(clean).forEach((k: string) => {
+      if (rawProf === k || (rawProf.length > k.length && rawProf.startsWith(k) && /[\s·\-(\/:]/.test(rawProf.charAt(k.length)))) {
+        exportAliases[k] = clean[k];
+      }
+    });
+  }
+  const out: SingleShotExportDoc = {
+    app: APPNAME,
+    author: AUTHOR,
+    schema: SCHEMA,
+    kind: 'single-shot',
+    exportedAt: new Date().toISOString(),
+    updatedAt: Date.now(),
+    machine: { espresso: machine.espresso || '', grinder: machine.grinder || '' },
+    beans: bean !== null ? [JSON.parse(JSON.stringify(bean)) as Bean] : [],
+    shots: [JSON.parse(JSON.stringify(shot)) as Shot]
+  };
+  if (Object.keys(exportAliases).length > 0) {
+    out.profileAliases = exportAliases;
+  }
+  return out;
+}
+
+export function buildShotShareText(shot: Shot, bean: Bean | null, aliases?: Record<string, string>): string {
+  const lines: string[] = [];
+  const title: string = bean !== null ? bean.name : (shot.machineShotFile || '未关联豆卡');
+  const prof: string = shotProfileLabel(shot, aliases);
+  const d: Derived = derive(shot.dose, shot.yield, shot.time);
+  lines.push(`【萃志萃取记录】${title}`);
+  const meta: string[] = [iso(new Date(shot.createdAt))];
+  if (prof !== '') {
+    meta.push(`方案:${prof}`);
+  }
+  if (shot.mode) {
+    meta.push(shot.mode);
+  }
+  lines.push(meta.join(' · '));
+  lines.push(`参数：粉 ${shot.dose || '—'}g → 液 ${shot.yield || '—'}g（${d.ratio}）｜${shot.time || '—'}s（${d.flow}）`);
+  const ext: string[] = [];
+  if (shot.grind) ext.push(`研磨 ${shot.grind}`);
+  if (shot.temp) ext.push(`水温 ${shot.temp}℃`);
+  if (shot.pre && shot.pre !== '不预浸') ext.push(`预浸 ${preShort(shot.pre)}`);
+  if (ext.length > 0) {
+    lines.push(ext.join(' · '));
+  }
+  if (shot.star > 0) {
+    lines.push(`评分：${starStr(shot.star)} (${shot.star}/5)`);
+  }
+  if (shot.taste && shot.taste.length > 0) {
+    lines.push(`风味：${shot.taste.join(' / ')}`);
+  }
+  if (shot.note) {
+    lines.push(`备注：${shot.note}`);
+  }
+  return lines.join('\n');
+}
+
+export function filteredShots(shots: Shot[], f: LogFilter, aliases?: Record<string, string>): Shot[] {
   let tStart: number = 0;
   let tEnd: number = 0;
   if (f.time && f.time !== 'all') {
@@ -562,7 +945,9 @@ export function filteredShots(shots: Shot[], f: LogFilter): Shot[] {
     if (f.kw) {
       const kws: string[] = f.kw.toLowerCase().split(/[\s,，、;；]+/).filter((x: string): boolean => x.length > 0);
       if (kws.length > 0) {
-        const hay: string = `${(r.taste || []).join(' ')} ${(r.defects || []).join(' ')} ${r.note || ''} ${r.misc || ''}`.toLowerCase();
+        const profRaw: string = shotProfileRaw(r);
+        const profZh: string = shotProfileLabel(r, aliases);
+        const hay: string = `${(r.taste || []).join(' ')} ${(r.defects || []).join(' ')} ${r.note || ''} ${r.misc || ''} ${profRaw} ${profZh} ${r.machineShotFile || ''}`.toLowerCase();
         if (!kws.every((k: string): boolean => hay.indexOf(k) >= 0)) {
           return false;
         }
@@ -627,11 +1012,40 @@ export function copyScreenProfile(p: ScreenProfile | undefined): ScreenProfile |
       !isFinite(ms) || !isFinite(pressure) || !isFinite(flow)) {
       return;
     }
-    samples.push({
+    const sample: ScreenSample = {
       ms: Math.max(0, Math.min(Math.round(duration * 1000), Math.round(ms))),
       pressure: Math.round(Math.max(0, Math.min(20, pressure)) * 100) / 100,
       flow: Math.round(Math.max(0, Math.min(12, flow)) * 100) / 100
-    });
+    };
+    const wt: number = Number(s.weight);
+    if (!isNaN(wt) && isFinite(wt) && wt >= -10 && wt < 2000) {
+      sample.weight = Math.round(Math.max(0, wt) * 10) / 10;
+    }
+    const gt: number = Number(s.groupTemp);
+    if (!isNaN(gt) && isFinite(gt) && gt > 0 && gt < 200) {
+      sample.groupTemp = Math.round(gt * 10) / 10;
+    }
+    const bt: number = Number(s.boilerTemp);
+    if (!isNaN(bt) && isFinite(bt) && bt > 0 && bt < 200) {
+      sample.boilerTemp = Math.round(bt * 10) / 10;
+    }
+    const st: number = Number(s.steamTemp);
+    if (!isNaN(st) && isFinite(st) && st > 0 && st < 200) {
+      sample.steamTemp = Math.round(st * 10) / 10;
+    }
+    const stCode: number = Number(s.state);
+    if (!isNaN(stCode) && isFinite(stCode) && stCode >= 0 && stCode <= 16) {
+      sample.state = Math.round(stCode);
+    }
+    const tp: number = Number(s.targetPressure);
+    if (!isNaN(tp) && isFinite(tp) && tp >= 0 && tp <= 20) {
+      sample.targetPressure = Math.round(tp * 100) / 100;
+    }
+    const tf: number = Number(s.targetFlow);
+    if (!isNaN(tf) && isFinite(tf) && tf >= 0 && tf <= 12) {
+      sample.targetFlow = Math.round(tf * 100) / 100;
+    }
+    samples.push(sample);
   });
   samples.sort((a: ScreenSample, b: ScreenSample): number => a.ms - b.ms);
   const unique: ScreenSample[] = [];
@@ -644,23 +1058,28 @@ export function copyScreenProfile(p: ScreenProfile | undefined): ScreenProfile |
     return undefined;
   }
   const finalSamples: ScreenSample[] = [];
-  if (unique.length <= 61) {
+  if (unique.length <= 181) {
     unique.forEach((s: ScreenSample) => finalSamples.push(s));
   } else {
-    for (let i: number = 0; i < 61; i++) {
-      finalSamples.push(unique[Math.round(i * (unique.length - 1) / 60)]);
+    for (let i: number = 0; i < 181; i++) {
+      finalSamples.push(unique[Math.round(i * (unique.length - 1) / 180)]);
     }
   }
   const hasPressure: boolean = p.hasPressure === true;
   const hasFlow: boolean = p.hasFlow === true;
   let pressureMax: number = 0;
   let flowMax: number = 0;
+  let weightMax: number = 0;
   finalSamples.forEach((s: ScreenSample) => {
     pressureMax = Math.max(pressureMax, s.pressure);
     flowMax = Math.max(flowMax, s.flow);
+    if (s.weight !== undefined && s.weight > weightMax) {
+      weightMax = s.weight;
+    }
   });
-  return {
-    version: 1,
+  const preinf: number = Number(p.preinfSec);
+  const out: ScreenProfile = {
+    version: typeof p.version === 'number' && p.version >= 2 ? Math.round(p.version) : 1,
     duration: Math.round(duration * 100) / 100,
     mode: typeof p.mode === 'string' ? p.mode : '',
     hasPressure: hasPressure,
@@ -671,6 +1090,19 @@ export function copyScreenProfile(p: ScreenProfile | undefined): ScreenProfile |
     samples: finalSamples,
     extractedAt: typeof p.extractedAt === 'string' ? p.extractedAt : ''
   };
+  if (!isNaN(preinf) && isFinite(preinf) && preinf > 0 && preinf <= duration) {
+    out.preinfSec = Math.round(preinf * 10) / 10;
+  }
+  const tTemp: number = Number(p.targetTemp);
+  if (!isNaN(tTemp) && isFinite(tTemp) && tTemp >= 60 && tTemp <= 110) {
+    out.targetTemp = Math.round(tTemp * 10) / 10;
+  }
+  if (weightMax > 0) {
+    out.weightMax = Math.round(weightMax * 10) / 10;
+  } else if (typeof p.weightMax === 'number' && isFinite(p.weightMax) && p.weightMax > 0) {
+    out.weightMax = Math.round(p.weightMax * 10) / 10;
+  }
+  return out;
 }
 
 /** 读盘/同步来的文档补齐字段：老备份缺的数组、基线、感官值都补上。 */
@@ -715,6 +1147,7 @@ export function normalizeDoc(raw: AppDoc): AppDoc {
     nb.favorite = b.favorite === true;
     nb.cardColor = b.cardColor || '';
     nb.cardStyle = b.cardStyle || '纯色';
+    nb.batches = normalizeBatches(b.batches);
     nb.updatedAt = b.updatedAt || 0;
     return nb;
   });
@@ -724,8 +1157,16 @@ export function normalizeDoc(raw: AppDoc): AppDoc {
     ns.defects = Array.isArray(s.defects) ? s.defects : [];
     ns.tasters = Array.isArray(s.tasters) ? s.tasters : [];
     ns.segs = Array.isArray(s.segs) ? s.segs.map((x: Seg): Seg => copySeg(x)) : [];
-    ns.sensory = s.sensory ? s.sensory : zeroSensory();
-    ns.star = s.star || 0;
+    const rawSens: Sensory = s.sensory ? s.sensory : zeroSensory();
+    ns.sensory = {
+      acidity: clampStar(Number(rawSens.acidity) || 0),
+      sweetness: clampStar(Number(rawSens.sweetness) || 0),
+      body: clampStar(Number(rawSens.body) || 0),
+      aftertaste: clampStar(Number(rawSens.aftertaste) || 0),
+      bitterness: clampStar(Number(rawSens.bitterness) || 0)
+    };
+    const rawStar: number = Number(s.star);
+    ns.star = isFinite(rawStar) ? clampStar(rawStar) : 0;
     ns.mode = s.mode || '恒压';
     ns.note = s.note || '';
     ns.misc = s.misc || '';
@@ -733,12 +1174,14 @@ export function normalizeDoc(raw: AppDoc): AppDoc {
     ns.flowSamples = copyFlowSamples(s.flowSamples);
     ns.photo = typeof s.photo === 'string' ? s.photo : '';
     ns.screenProfile = copyScreenProfile(s.screenProfile);
+    ns.batchId = typeof s.batchId === 'string' && s.batchId.trim() !== '' ? s.batchId.trim() : undefined;
     ns.updatedAt = s.updatedAt || new Date(s.createdAt).getTime() || 0;
     return ns;
   });
   d.shots.sort((a: Shot, b: Shot) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  d.theme = d.theme || 'classic';
+  d.theme = d.theme || 'obsidian';
   d.cmpBase = d.cmpBase === 'base' ? 'base' : 'prev';
+  d.profileAliases = sanitizeProfileAliases(d.profileAliases);
   d.exportedAt = d.exportedAt || new Date().toISOString();
   d.updatedAt = d.updatedAt || Date.now();
   return d;
@@ -878,6 +1321,18 @@ export function mergeDocs(local: AppDoc, remote: AppDoc): AppDoc {
   out.customTags = mergeUniqueStrings(local.customTags, remote.customTags);
   out.tasterNames = mergeUniqueStrings(local.tasterNames, remote.tasterNames);
   out.machineCombos = mergeMachineCombos(local.machineCombos, remote.machineCombos);
+  const localAliases: Record<string, string> = sanitizeProfileAliases(local.profileAliases);
+  const remoteAliases: Record<string, string> = sanitizeProfileAliases(remote.profileAliases);
+  const mergedAliases: Record<string, string> = {};
+  const firstAliases: Record<string, string> = (localEmpty || remoteNewer) ? localAliases : remoteAliases;
+  const secondAliases: Record<string, string> = (localEmpty || remoteNewer) ? remoteAliases : localAliases;
+  Object.keys(firstAliases).forEach((k: string) => {
+    mergedAliases[k] = firstAliases[k];
+  });
+  Object.keys(secondAliases).forEach((k: string) => {
+    mergedAliases[k] = secondAliases[k];
+  });
+  out.profileAliases = mergedAliases;
 
   if (localEmpty || remoteNewer) {
     if (remote.presetId) {
@@ -908,6 +1363,50 @@ export function mergeDocs(local: AppDoc, remote: AppDoc): AppDoc {
   return out;
 }
 
+/**
+ * 合并外部导入载荷：当 preserveSettings=true（如单条分享 JSON）时，
+ * 仅合并 beans / shots / profileAliases，不覆盖本机主题、设备名、昵称与对比基线等全局设置。
+ */
+export function mergeImportedPayload(local: AppDoc, incoming: AppDoc, preserveSettings: boolean): AppDoc {
+  if (!preserveSettings) {
+    return mergeDocs(local, incoming);
+  }
+  const out: AppDoc = cloneDoc(local);
+  const bmap: Map<string, Bean> = new Map<string, Bean>();
+  out.beans.forEach((b: Bean) => bmap.set(b.id, b));
+  incoming.beans.forEach((rb: Bean) => {
+    const lb: Bean | undefined = bmap.get(rb.id);
+    if (lb === undefined || (rb.updatedAt || 0) > (lb.updatedAt || 0)) {
+      bmap.set(rb.id, rb);
+    }
+  });
+  out.beans = Array.from(bmap.values());
+
+  const smap: Map<string, Shot> = new Map<string, Shot>();
+  out.shots.forEach((s: Shot) => smap.set(s.id, s));
+  incoming.shots.forEach((rs: Shot) => {
+    const ls: Shot | undefined = smap.get(rs.id);
+    const rsTime: number = rs.updatedAt || new Date(rs.createdAt).getTime() || 0;
+    const lsTime: number = ls !== undefined ? (ls.updatedAt || new Date(ls.createdAt).getTime() || 0) : -1;
+    if (ls === undefined || rsTime > lsTime) {
+      smap.set(rs.id, rs);
+    }
+  });
+  out.shots = Array.from(smap.values());
+  out.shots.sort((a: Shot, b: Shot) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const mergedAliases: Record<string, string> = sanitizeProfileAliases(local.profileAliases);
+  const incAliases: Record<string, string> = sanitizeProfileAliases(incoming.profileAliases);
+  Object.keys(incAliases).forEach((k: string) => {
+    if (mergedAliases[k] === undefined) {
+      mergedAliases[k] = incAliases[k];
+    }
+  });
+  out.profileAliases = mergedAliases;
+  out.updatedAt = Date.now();
+  return out;
+}
+
 export interface DocAnalytics {
   beanMap: Map<string, Bean>;
   shotsByBean: Map<string, Shot[]>;
@@ -929,6 +1428,11 @@ export interface DocAnalytics {
   sensoryAvg: Sensory;
   sensoryCount: number;
   topTastes: TasteCount[];
+  curveCount: number;
+  stablePct: number;
+  channelingCount: number;
+  avgFirstDripSec: number;
+  avgLiquidFlow: number;
 }
 
 export function emptyAnalytics(): DocAnalytics {
@@ -952,7 +1456,12 @@ export function emptyAnalytics(): DocAnalytics {
     avgStarText: '—',
     sensoryAvg: zeroSensory(),
     sensoryCount: 0,
-    topTastes: []
+    topTastes: [],
+    curveCount: 0,
+    stablePct: 0,
+    channelingCount: 0,
+    avgFirstDripSec: 0,
+    avgLiquidFlow: 0
   };
 }
 
@@ -997,6 +1506,12 @@ export function buildDocAnalytics(doc: AppDoc, nowMs: number = Date.now()): DocA
   let sumBody: number = 0;
   let sumAfter: number = 0;
   let sumBitter: number = 0;
+  let curveCount: number = 0;
+  let channelingCount: number = 0;
+  let sumDrip: number = 0;
+  let cntDrip: number = 0;
+  let sumAvgLf: number = 0;
+  let cntAvgLf: number = 0;
 
   doc.shots.forEach((r: Shot) => {
     const bid: string = r.beanId || '_none';
@@ -1059,6 +1574,22 @@ export function buildDocAnalytics(doc: AppDoc, nowMs: number = Date.now()): DocA
       sumBody += r.sensory.body;
       sumAfter += r.sensory.aftertaste;
       sumBitter += r.sensory.bitterness;
+    }
+
+    if (r.screenProfile !== undefined && Array.isArray(r.screenProfile.samples) && r.screenProfile.samples.length >= 2) {
+      curveCount++;
+      const cs: CurveAnalytics = analyzeScreenProfile(r.screenProfile);
+      if (cs.channelingMs >= 0) {
+        channelingCount++;
+      }
+      if (cs.firstDripSec >= 0) {
+        sumDrip += cs.firstDripSec;
+        cntDrip++;
+      }
+      if (cs.avgLiquidFlow > 0) {
+        sumAvgLf += cs.avgLiquidFlow;
+        cntAvgLf++;
+      }
     }
   });
 
@@ -1175,7 +1706,12 @@ export function buildDocAnalytics(doc: AppDoc, nowMs: number = Date.now()): DocA
     avgStarText: avgStarText,
     sensoryAvg: sensoryAvg,
     sensoryCount: sensoryCount,
-    topTastes: topTastes.slice(0, 12)
+    topTastes: topTastes.slice(0, 12),
+    curveCount: curveCount,
+    stablePct: curveCount > 0 ? Math.round(((curveCount - channelingCount) / curveCount) * 100) : 0,
+    channelingCount: channelingCount,
+    avgFirstDripSec: cntDrip > 0 ? Math.round((sumDrip / cntDrip) * 10) / 10 : 0,
+    avgLiquidFlow: cntAvgLf > 0 ? Math.round((sumAvgLf / cntAvgLf) * 100) / 100 : 0
   };
 }
 
@@ -1184,9 +1720,660 @@ export function emptySensory(): Sensory {
 }
 
 export function clampStar(n: number): number {
+  if (!isFinite(n) || isNaN(n)) {
+    return 0;
+  }
   return Math.max(0, Math.min(5, Math.round(n)));
 }
 
 export function tasterText(list: Taster[]): string {
   return (list || []).map((t: Taster): string => `${t.who}：${t.text}`).join('；');
+}
+
+export interface CurveDerivedPoint {
+  ms: number;
+  /** 平滑液流速度（g/s），无蓝牙秤数据时为 -1 */
+  liquidFlow: number;
+  /** 粉饼阻力 P/F^2（bar·s^2/ml^2，封顶 15），无效段为 -1 */
+  resistance: number;
+}
+
+export interface CurveAnalytics {
+  points: CurveDerivedPoint[];
+  hasLiquidFlow: boolean;
+  hasResistance: boolean;
+  /** 首滴时间（秒），未检测到为 -1 */
+  firstDripSec: number;
+  peakLiquidFlow: number;
+  avgLiquidFlow: number;
+  /** 疑似通道效应时刻（ms），未检测到为 -1 */
+  channelingMs: number;
+  channelingR: number;
+}
+
+/**
+ * 咖啡师进阶曲线分析（纯计算，零副作用）：
+ * 1) 对蓝牙秤重量做 1.0s 滑动窗口最小二乘斜率 + EMA 平滑，得到抗抖动的实时液流速度（g/s）与首滴时间；
+ * 2) 在有效出液段（P >= 1.0 bar 且 F >= 0.4）计算粉饼阻力 R = P / F^2（封顶 15）；
+ * 3) 在主萃取段检测压力未主动下调前提下的阻力断崖骤降（>=38%），标记疑似通道效应。
+ */
+export function analyzeScreenProfile(profile: ScreenProfile): CurveAnalytics {
+  const samples: ScreenSample[] = profile.samples || [];
+  const n: number = samples.length;
+  const outPoints: CurveDerivedPoint[] = [];
+  if (n < 2) {
+    return {
+      points: outPoints,
+      hasLiquidFlow: false,
+      hasResistance: false,
+      firstDripSec: -1,
+      peakLiquidFlow: 0,
+      avgLiquidFlow: 0,
+      channelingMs: -1,
+      channelingR: 0
+    };
+  }
+
+  let hasWeight: boolean = false;
+  for (let i: number = 0; i < n; i++) {
+    if (samples[i].weight !== undefined && (samples[i].weight as number) > 0.2) {
+      hasWeight = true;
+      break;
+    }
+  }
+
+  // 1) 平滑液流速度（g/s）：1.0s 窗口线性回归斜率 + EMA(alpha=0.35)
+  const rawLf: number[] = [];
+  const smoothLf: number[] = [];
+  let emaLf: number = 0;
+  let emaLfInit: boolean = false;
+
+  for (let i: number = 0; i < n; i++) {
+    if (!hasWeight || samples[i].weight === undefined) {
+      rawLf.push(-1);
+      smoothLf.push(-1);
+      continue;
+    }
+    const tCur: number = samples[i].ms;
+    let sumT: number = 0;
+    let sumW: number = 0;
+    let sumTT: number = 0;
+    let sumTW: number = 0;
+    let cnt: number = 0;
+    for (let j: number = i; j >= 0; j--) {
+      if (tCur - samples[j].ms > 1000) {
+        break;
+      }
+      if (samples[j].weight === undefined) {
+        continue;
+      }
+      const dt: number = (samples[j].ms - tCur) / 1000;
+      const wv: number = samples[j].weight as number;
+      sumT += dt;
+      sumW += wv;
+      sumTT += dt * dt;
+      sumTW += dt * wv;
+      cnt += 1;
+    }
+    let slope: number = 0;
+    if (cnt >= 2) {
+      const denom: number = cnt * sumTT - sumT * sumT;
+      if (denom > 1e-6) {
+        slope = (cnt * sumTW - sumT * sumW) / denom;
+      }
+    }
+    const clamped: number = Math.max(0, Math.min(8.0, slope));
+    rawLf.push(clamped);
+    if (!emaLfInit) {
+      emaLf = clamped;
+      emaLfInit = true;
+    } else {
+      emaLf = 0.35 * clamped + 0.65 * emaLf;
+    }
+    smoothLf.push(Math.round(emaLf * 100) / 100);
+  }
+
+  // 2) 首滴时间检测：首次 weight >= 0.3g 且连续 2 帧液流 >= 0.2 g/s
+  let firstDripMs: number = -1;
+  let dripStreak: number = 0;
+  if (hasWeight) {
+    for (let i: number = 0; i < n; i++) {
+      const wv: number = samples[i].weight !== undefined ? (samples[i].weight as number) : 0;
+      const lf: number = smoothLf[i];
+      if (wv >= 0.3 && lf >= 0.2) {
+        dripStreak += 1;
+        if (dripStreak >= 2) {
+          firstDripMs = samples[Math.max(0, i - 1)].ms;
+          break;
+        }
+      } else {
+        dripStreak = 0;
+      }
+    }
+  }
+
+  // 3) 泵流速轻度平滑（用于无秤或未出液时的阻力回退）
+  const smoothPumpF: number[] = [];
+  let emaPf: number = samples[0].flow || 0;
+  for (let i: number = 0; i < n; i++) {
+    emaPf = 0.35 * (samples[i].flow || 0) + 0.65 * emaPf;
+    smoothPumpF.push(emaPf);
+  }
+
+  // 4) 粉饼阻力 R = P / F^2（有效出液段 P >= 1.0 bar 且 F >= 0.4，封顶 15）
+  let hasResistance: boolean = false;
+  let peakLf: number = 0;
+  let sumLf: number = 0;
+  let cntLf: number = 0;
+  const resArr: number[] = [];
+
+  for (let i: number = 0; i < n; i++) {
+    const s: ScreenSample = samples[i];
+    const lf: number = smoothLf[i];
+    if (lf >= 0) {
+      if (lf > peakLf) {
+        peakLf = lf;
+      }
+      if (firstDripMs >= 0 && s.ms >= firstDripMs && lf > 0.05) {
+        sumLf += lf;
+        cntLf += 1;
+      }
+    }
+    const useLiquid: boolean = hasWeight && firstDripMs >= 0 && s.ms >= firstDripMs && lf >= 0.4;
+    const fEff: number = useLiquid ? lf : smoothPumpF[i];
+    const inMainBrew: boolean = s.state === 2 || (firstDripMs >= 0 && s.ms >= firstDripMs) || (s.state === undefined && s.ms >= 3000);
+    let rVal: number = -1;
+    if (inMainBrew && s.pressure >= 1.0 && fEff >= 0.4) {
+      rVal = Math.min(15.0, Math.round((s.pressure / (fEff * fEff)) * 100) / 100);
+      hasResistance = true;
+    }
+    resArr.push(rVal);
+    outPoints.push({
+      ms: s.ms,
+      liquidFlow: lf,
+      resistance: rVal
+    });
+  }
+
+  // 5) 疑似通道效应检测：跳过首滴后 2.5s 建流稳定期，主萃取段压力未主动下调（>85%），但阻力在 1.5–2.5s 内骤降 >= 38%
+  let channelingMs: number = -1;
+  let channelingR: number = 0;
+  const stableStartMs: number = firstDripMs >= 0 ? (firstDripMs + 2500) : 5000;
+  for (let i: number = 0; i < n; i++) {
+    const curR: number = resArr[i];
+    if (curR < 0) {
+      continue;
+    }
+    const curMs: number = samples[i].ms;
+    const curP: number = samples[i].pressure;
+    if (curP < 2.0 || curMs < stableStartMs + 1200) {
+      continue;
+    }
+    for (let j: number = i - 1; j >= 0; j--) {
+      if (samples[j].ms < stableStartMs) {
+        break;
+      }
+      const dt: number = curMs - samples[j].ms;
+      if (dt < 1200) {
+        continue;
+      }
+      if (dt > 2600) {
+        break;
+      }
+      const prevR: number = resArr[j];
+      const prevP: number = samples[j].pressure;
+      if (prevR >= 1.5 && prevP >= 2.0 && curP >= prevP * 0.85 && curR <= prevR * 0.62) {
+        channelingMs = curMs;
+        channelingR = curR;
+        break;
+      }
+    }
+    if (channelingMs >= 0) {
+      break;
+    }
+  }
+
+  return {
+    points: outPoints,
+    hasLiquidFlow: hasWeight && peakLf > 0.05,
+    hasResistance: hasResistance,
+    firstDripSec: firstDripMs >= 0 ? Math.round(firstDripMs / 100) / 10 : -1,
+    peakLiquidFlow: Math.round(peakLf * 100) / 100,
+    avgLiquidFlow: cntLf > 0 ? Math.round((sumLf / cntLf) * 100) / 100 : 0,
+    channelingMs: channelingMs,
+    channelingR: channelingR
+  };
+}
+
+export interface ParsedOliwareShot {
+  number: number;
+  profileName: string;
+  durationSec: number;
+  preinfSec: number;
+  weightG: number;
+  tempC: number;
+  peakBar: number;
+  profile: ScreenProfile;
+  sourceFile?: string;
+}
+
+function readU16LE(b: Uint8Array, off: number): number {
+  return b[off] | (b[off + 1] << 8);
+}
+
+function readI16LE(b: Uint8Array, off: number): number {
+  const v: number = b[off] | (b[off + 1] << 8);
+  return v >= 0x8000 ? v - 0x10000 : v;
+}
+
+function readU32LE(b: Uint8Array, off: number): number {
+  return (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
+}
+
+function decodeAsciiName(b: Uint8Array, off: number, maxLen: number): string {
+  let out: string = '';
+  for (let i: number = 0; i < maxLen && off + i < b.length; i++) {
+    const ch: number = b[off + i];
+    if (ch === 0) {
+      break;
+    }
+    if (ch >= 0x20 && ch < 0x7f) {
+      out += String.fromCharCode(ch);
+    }
+  }
+  return out.trim();
+}
+
+/**
+ * 解析 Oliware v0.23.0 机内 /o1y/shots/XXXX.bin 原始萃取二进制文件。
+ * 格式由原厂 _k1b6 / _kb42 确认：
+ * - [0..63] 64B header: rec_v(+0)=4, number(+2 u16), duration_ms(+8 u32), preinf_ms(+12 u16),
+ *   period_ms(+14 u16), channel_len(+16 u16 <=1500), weight_dg(+18 i16), mode(+21 u8),
+ *   temperature_c(+30 u8), trace_count(+32 u16 <=300), profile_name(+40..63)
+ * - [64 .. 64+channel_len-1] channel[]
+ * - [64+channel_len ..] trace_count * 10B: (t_dms, p_cdbar, pdl_cdbar, f_cdml_s, w_dg) 5x u16 LE
+ */
+export function parseOliwareShotBin(bytes: Uint8Array): ParsedOliwareShot | null {
+  if (!bytes || bytes.length < 64) {
+    return null;
+  }
+  const recV: number = bytes[0];
+  if (recV !== 4) {
+    return null;
+  }
+  const shotNo: number = readU16LE(bytes, 2);
+  const durationMs: number = readU32LE(bytes, 8);
+  const preinfMs: number = readU16LE(bytes, 12);
+  const channelLen: number = readU16LE(bytes, 16);
+  const weightDg: number = readI16LE(bytes, 18);
+  const tempC: number = bytes[30];
+  const traceCount: number = readU16LE(bytes, 32);
+  if (channelLen > 1500 || traceCount > 300) {
+    return null;
+  }
+  const traceOff: number = 64 + channelLen;
+  if (traceCount < 2 || traceOff + traceCount * 10 > bytes.length) {
+    return null;
+  }
+  const profileName: string = decodeAsciiName(bytes, 40, 24) || `机内记录 #${shotNo}`;
+  const samples: ScreenSample[] = [];
+  let pMax: number = 0;
+  let fMax: number = 0;
+  let wMax: number = 0;
+  const hasScaleHeader: boolean = weightDg > 0;
+
+  for (let i: number = 0; i < traceCount; i++) {
+    const base: number = traceOff + i * 10;
+    const tDms: number = readU16LE(bytes, base);
+    const pCdbar: number = readU16LE(bytes, base + 2);
+    const pdlCdbar: number = readU16LE(bytes, base + 4);
+    const fCdml: number = readU16LE(bytes, base + 6);
+    const wDgRaw: number = readU16LE(bytes, base + 8);
+
+    const ms: number = tDms * 100;
+    const pressure: number = Math.round(pCdbar) / 100;
+    const targetPressure: number | undefined = pdlCdbar <= 2000 ? Math.round(pdlCdbar) / 100 : undefined;
+    const flow: number = Math.round(fCdml) / 100;
+    const validW: boolean = wDgRaw !== 0xffff && wDgRaw <= 30000 && (hasScaleHeader || wDgRaw > 0);
+    const weight: number | undefined = validW ? Math.round(wDgRaw) / 10 : undefined;
+
+    if (pressure > pMax) {
+      pMax = pressure;
+    }
+    if (flow > fMax) {
+      fMax = flow;
+    }
+    if (weight !== undefined && weight > wMax) {
+      wMax = weight;
+    }
+
+    samples.push({
+      ms: ms,
+      pressure: pressure,
+      flow: flow,
+      weight: weight,
+      groupTemp: tempC >= 60 && tempC <= 110 ? tempC : undefined,
+      state: preinfMs > 0 && ms <= preinfMs ? 1 : 2,
+      targetPressure: targetPressure
+    });
+  }
+
+  const lastMs: number = samples.length > 0 ? samples[samples.length - 1].ms : 0;
+  const durSec: number = Math.max(1, Math.round(Math.max(durationMs, lastMs) / 1000));
+  const preSec: number = preinfMs >= 500 ? Math.round(preinfMs / 100) / 10 : 0;
+  const finalWeightG: number = weightDg > 0 ? Math.round(weightDg) / 10 : (wMax >= 0.5 ? Math.round(wMax * 10) / 10 : 0);
+
+  const profile: ScreenProfile = {
+    version: 2,
+    duration: durSec,
+    preinfSec: preSec > 0 ? preSec : undefined,
+    targetTemp: tempC >= 60 && tempC <= 110 ? tempC : undefined,
+    mode: profileName,
+    hasPressure: true,
+    hasFlow: true,
+    pressureMax: Math.round(pMax * 10) / 10,
+    flowMax: Math.round(fMax * 10) / 10,
+    weightMax: finalWeightG > 0 ? finalWeightG : undefined,
+    status: 'ok',
+    samples: samples,
+    extractedAt: new Date().toISOString()
+  };
+
+  return {
+    number: shotNo,
+    profileName: profileName,
+    durationSec: durSec,
+    preinfSec: preSec,
+    weightG: finalWeightG,
+    tempC: tempC >= 60 && tempC <= 110 ? tempC : 0,
+    peakBar: Math.round(pMax * 10) / 10,
+    profile: profile
+  };
+}
+
+export interface TargetCurvePt {
+  ms: number;
+  val: number;
+}
+
+export interface PhaseMarker {
+  ms: number;
+  label: string;
+  color: string;
+  priority: number;
+}
+
+export interface TargetPlan {
+  targetTemp: number;
+  pressurePoints: TargetCurvePt[];
+  markers: PhaseMarker[];
+  source: string;
+}
+
+/**
+ * 从机内 .bin 曲线（pdl_cdbar / temperature_c / preinfSec）与 App 萃取记录（shot.temp / pre / pressure / segs）
+ * 综合生成 Gaggimate 风格的目标虚线与阶段标记节点，供图表渲染与全屏分析复用。
+ */
+export function buildTargetPlan(profile: ScreenProfile, shot?: Shot | null, stats?: CurveAnalytics | null): TargetPlan {
+  const samples: ScreenSample[] = profile.samples || [];
+  let totalMs: number = Math.max(1000, Math.round((profile.duration || 0) * 1000));
+  if (samples.length > 0 && samples[samples.length - 1].ms > totalMs) {
+    totalMs = samples[samples.length - 1].ms;
+  }
+
+  let targetTemp: number = 0;
+  if (profile.targetTemp !== undefined && profile.targetTemp >= 60 && profile.targetTemp <= 110) {
+    targetTemp = profile.targetTemp;
+  } else if (shot !== undefined && shot !== null) {
+    const st: number = num(shot.temp);
+    if (st >= 60 && st <= 110) {
+      targetTemp = st;
+    }
+  }
+
+  let preMs: number = profile.preinfSec !== undefined && profile.preinfSec > 0
+    ? Math.round(profile.preinfSec * 1000)
+    : 0;
+  if (preMs === 0) {
+    samples.forEach((s: ScreenSample) => {
+      if (s.state === 1 && s.ms > preMs) {
+        preMs = s.ms;
+      }
+    });
+  }
+  let preBarFromShot: number = 0;
+  if (shot !== undefined && shot !== null && shot.pre) {
+    const preParsed = decodePre(shot.pre);
+    if (preMs === 0 && preParsed.mode === '时间' && preParsed.val > 0) {
+      preMs = Math.round(preParsed.val * 1000);
+    }
+    const pb: number = num(preParsed.bar);
+    if (pb > 0 && pb <= 15) {
+      preBarFromShot = pb;
+    }
+  }
+  if (preMs >= totalMs) {
+    preMs = 0;
+  }
+
+  const pressurePoints: TargetCurvePt[] = [];
+  const rawMarkers: PhaseMarker[] = [];
+  let source: string = '';
+
+  // 1) 优先使用机内 .bin 逐点目标/拨杆压力（pdl_cdbar）
+  let hasBinTarget: boolean = false;
+  for (let i: number = 0; i < samples.length; i++) {
+    const tp: number | undefined = samples[i].targetPressure;
+    if (tp !== undefined && tp > 0.05) {
+      hasBinTarget = true;
+      break;
+    }
+  }
+  if (hasBinTarget) {
+    source = 'bin';
+    samples.forEach((s: ScreenSample) => {
+      if (s.targetPressure !== undefined) {
+        pressurePoints.push({ ms: s.ms, val: s.targetPressure });
+      }
+    });
+  } else if (shot !== undefined && shot !== null) {
+    // 2) 回退到 App 萃取记录中的目标设定（预浸 + 恒压 / 分段 segs）
+    const isFlowMode: boolean = shot.segKind === 'flow' || /变流|恒流|变速/.test(shot.mode || '');
+    if (!isFlowMode) {
+      if (preMs > 0 && preBarFromShot > 0) {
+        pressurePoints.push({ ms: 0, val: preBarFromShot });
+        pressurePoints.push({ ms: preMs, val: preBarFromShot });
+      }
+      const validSegs: Seg[] = (shot.segs || []).filter((sg: Seg): boolean => num(sg.p) > 0);
+      if (validSegs.length > 0 && /变压|分段/.test(shot.mode || '')) {
+        source = 'segs';
+        let curMs: number = preMs;
+        const remainSegs: number = validSegs.length;
+        for (let i: number = 0; i < validSegs.length; i++) {
+          const sg: Seg = validSegs[i];
+          const pVal: number = num(sg.p);
+          let segDurMs: number = 0;
+          if (sg.trig === '到时间' && num(sg.until) > 0) {
+            segDurMs = Math.round(num(sg.until) * 1000);
+          } else {
+            const leftSlots: number = Math.max(1, remainSegs - i);
+            segDurMs = Math.max(1000, Math.round((totalMs - curMs) / leftSlots));
+          }
+          const nextMs: number = i === validSegs.length - 1 ? totalMs : Math.min(totalMs, curMs + segDurMs);
+          pressurePoints.push({ ms: curMs, val: pVal });
+          pressurePoints.push({ ms: nextMs, val: pVal });
+          if (i > 0 || preMs === 0) {
+            rawMarkers.push({ ms: curMs, label: `${pVal}bar`, color: '#60A5FA', priority: 3 });
+          }
+          curMs = nextMs;
+          if (curMs >= totalMs) {
+            break;
+          }
+        }
+      } else {
+        const flatP: number = num(shot.pressure);
+        if (flatP > 0 && flatP <= 16) {
+          source = 'const';
+          pressurePoints.push({ ms: preMs, val: flatP });
+          pressurePoints.push({ ms: totalMs, val: flatP });
+        }
+      }
+    }
+  }
+
+  // 3) 阶段竖线与顶部胶囊标记（按优先级去重，避免横轴拥挤重叠）
+  const cs: CurveAnalytics = stats !== undefined && stats !== null ? stats : analyzeScreenProfile(profile);
+  if (preMs > 0) {
+    rawMarkers.push({ ms: 0, label: '预浸', color: '#4ADE80', priority: 1 });
+    rawMarkers.push({ ms: preMs, label: '主萃', color: '#38BDF8', priority: 4 });
+  }
+  if (cs.firstDripSec >= 0) {
+    rawMarkers.push({ ms: Math.round(cs.firstDripSec * 1000), label: '首滴', color: '#22D3EE', priority: 5 });
+  }
+  if (cs.channelingMs >= 0) {
+    rawMarkers.push({ ms: cs.channelingMs, label: '通道', color: '#FB923C', priority: 6 });
+  }
+  // 峰值压力时刻
+  let peakMs: number = -1;
+  let peakVal: number = 0;
+  samples.forEach((s: ScreenSample) => {
+    if (s.pressure > peakVal) {
+      peakVal = s.pressure;
+      peakMs = s.ms;
+    }
+  });
+  if (peakMs > 0 && peakVal >= 3.0) {
+    rawMarkers.push({ ms: peakMs, label: `峰${peakVal.toFixed(1)}`, color: '#F87171', priority: 2 });
+  }
+
+  // 按优先级从高到低挑选，保持至少 11% 时间轴间距避免胶囊互相遮挡
+  rawMarkers.sort((a: PhaseMarker, b: PhaseMarker): number => b.priority - a.priority);
+  const picked: PhaseMarker[] = [];
+  const minGapMs: number = totalMs * 0.11;
+  rawMarkers.forEach((m: PhaseMarker) => {
+    const clash: boolean = picked.some((p: PhaseMarker): boolean => Math.abs(p.ms - m.ms) < minGapMs);
+    if (!clash) {
+      picked.push(m);
+    }
+  });
+  picked.sort((a: PhaseMarker, b: PhaseMarker): number => a.ms - b.ms);
+
+  return {
+    targetTemp: targetTemp,
+    pressurePoints: pressurePoints,
+    markers: picked,
+    source: source
+  };
+}
+
+/**
+ * 将咖啡豆信息、本次萃取参数、过程曲线关键特征（首滴/液流/阻力/通道）及同豆近期历史
+ * 整理为结构化中文调参诊断 Prompt，既可直接复制给任意大模型，也可供 App 内 API 直连分析。
+ */
+export function buildAiBrewPrompt(bean: Bean | null, shot: Shot, sameBeanShots: Shot[]): string {
+  const lines: string[] = [];
+  lines.push('你是一位资深意式咖啡师与萃取数据工程师。请结合以下豆子档案、萃取参数、曲线特征与感官反馈，给出精准的诊断与下一杯调参建议。');
+  lines.push('');
+
+  lines.push('【一、咖啡豆信息】');
+  if (bean !== null) {
+    const age: number = shotBeanAge(bean, shot);
+    const matchedBatch: BeanBatch | null = batchOfShot(bean, shot);
+    const effRoastDate: string = matchedBatch !== null && matchedBatch.roastDate ? matchedBatch.roastDate : bean.roastDate;
+    const meta: string[] = [];
+    if (bean.brand) {
+      meta.push(`烘焙商:${bean.brand}`);
+    }
+    if (bean.country) meta.push(`产地:${bean.country}`);
+    if (bean.process) meta.push(`处理法:${bean.process}`);
+    if (bean.roast) meta.push(`烘焙度:${bean.roast}`);
+    if (effRoastDate) meta.push(`烘焙日:${effRoastDate}（养豆第 ${age} 天）`);
+    lines.push(`- 豆名：${bean.name}${meta.length > 0 ? `（${meta.join(' · ')}）` : ''}`);
+    if (bean.note) {
+      lines.push(`- 豆卡备注：${bean.note}`);
+    }
+  } else {
+    lines.push(`- 豆名：未关联豆卡（养豆第 ${shot.beanAge || 0} 天）`);
+  }
+
+  const d: Derived = derive(shot.dose, shot.yield, shot.time);
+  lines.push('');
+  lines.push('【二、本次萃取参数】');
+  lines.push(`- 设备：${shot.machine.espresso || '未知咖啡机'} + ${shot.machine.grinder || '未知磨豆机'}`);
+  lines.push(`- 粉量/液重/时长：${shot.dose || '—'} g → ${shot.yield || '—'} g（粉液比 ${d.ratio}），用时 ${shot.time || '—'} s（均流 ${d.flow}）`);
+  lines.push(`- 研磨度：${shot.grind || '—'} ｜ 水温：${shot.temp || '—'} ℃ ｜ 预浸：${preShort(shot.pre)} ｜ 模式：${shot.mode}（${segBrief(shotRow(shot))}）`);
+
+  if (shot.screenProfile !== undefined && shot.screenProfile.samples.length >= 2) {
+    const sp: ScreenProfile = shot.screenProfile;
+    const cs: CurveAnalytics = analyzeScreenProfile(sp);
+    lines.push('');
+    lines.push('【三、过程曲线关键特征】');
+    const summary: string[] = [
+      `总时长 ${sp.duration}s`,
+      `预浸 ${sp.preinfSec !== undefined ? `${sp.preinfSec}s` : '无'}`,
+      `峰值压力 ${sp.pressureMax.toFixed(1)} bar`,
+      `峰值泵流 ${sp.flowMax.toFixed(1)} ml/s`
+    ];
+    if (sp.weightMax !== undefined && sp.weightMax > 0) {
+      summary.push(`液重 ${sp.weightMax.toFixed(1)} g`);
+    }
+    if (cs.firstDripSec >= 0) {
+      summary.push(`首滴时间 ${cs.firstDripSec.toFixed(1)} s`);
+    }
+    if (cs.hasLiquidFlow) {
+      summary.push(`平滑液流 峰 ${cs.peakLiquidFlow.toFixed(2)} / 均 ${cs.avgLiquidFlow.toFixed(2)} g/s`);
+    }
+    summary.push(cs.channelingMs >= 0
+      ? `疑似通道效应：是（@${(cs.channelingMs / 1000).toFixed(1)}s，阻力骤降至 ${cs.channelingR.toFixed(1)}）`
+      : '疑似通道效应：未检出');
+    lines.push(`- 摘要：${summary.join(' · ')}`);
+
+    // 均匀抽样最多 8 个关键时间点给 AI 看曲线走势
+    const totalPts: number = sp.samples.length;
+    const pickCount: number = Math.min(8, totalPts);
+    const ptStrs: string[] = [];
+    for (let k: number = 0; k < pickCount; k++) {
+      const idx: number = pickCount === 1 ? 0 : Math.round(k * (totalPts - 1) / (pickCount - 1));
+      const s: ScreenSample = sp.samples[idx];
+      const dp: CurveDerivedPoint | undefined = cs.points[idx];
+      const tSec: string = (s.ms / 1000).toFixed(1);
+      const wPart: string = s.weight !== undefined ? `/${s.weight.toFixed(1)}g` : '';
+      const rPart: string = dp !== undefined && dp.resistance >= 0 ? `/R=${dp.resistance.toFixed(1)}` : '';
+      ptStrs.push(`${tSec}s:${s.pressure.toFixed(1)}bar/${s.flow.toFixed(1)}ml${wPart}${rPart}`);
+    }
+    lines.push(`- 关键节点：${ptStrs.join(' → ')}`);
+  }
+
+  lines.push('');
+  lines.push('【四、感官与品鉴反馈】');
+  lines.push(`- 评分：${shot.star > 0 ? `${shot.star}/5 星` : '未打星'}`);
+  if (shot.sensory && (shot.sensory.acidity + shot.sensory.sweetness + shot.sensory.body + shot.sensory.aftertaste + shot.sensory.bitterness > 0)) {
+    lines.push(`- 五维：${sensoryStr(shot.sensory)}`);
+  }
+  if (shot.taste && shot.taste.length > 0) {
+    lines.push(`- 风味：${shot.taste.join(' / ')}`);
+  }
+  if (shot.defects && shot.defects.length > 0) {
+    lines.push(`- 缺陷：${shot.defects.join(' / ')}`);
+  }
+  if (shot.note) {
+    lines.push(`- 备注：${shot.note}`);
+  }
+
+  // 附带同豆最近 2 杯历史（不含当前杯）便于观察调磨趋势
+  const others: Shot[] = sameBeanShots.filter((x: Shot): boolean => x.id !== shot.id).slice(0, 2);
+  if (others.length > 0) {
+    lines.push('');
+    lines.push('【五、同豆近期对比】');
+    others.forEach((o: Shot, idx: number) => {
+      lines.push(`- 历史#${idx + 1}（${iso(new Date(o.createdAt))}）：研磨 ${o.grind || '—'} · ${o.dose || '—'}→${o.yield || '—'}g · ${o.time || '—'}s · ${o.temp || '—'}℃ · ${o.star}星${o.taste.length > 0 ? ` · ${o.taste.join('/')}` : ''}`);
+    });
+  }
+
+  lines.push('');
+  lines.push('请按以下结构简明回复（控制在 250 字以内）：');
+  lines.push('1. 萃取状态诊断（是否过萃/欠萃/通道/养豆影响）；');
+  lines.push('2. 下一杯最优先的单一调整项（明确数值方向，例如研磨粗/细、水温或液重）；');
+  lines.push('3. 若仍不理想时的备选微调方案。');
+  return lines.join('\n');
 }

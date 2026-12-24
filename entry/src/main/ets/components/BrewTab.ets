@@ -1,21 +1,24 @@
 /**
- * 「记一杯」Tab 组件：包含当前咖啡豆选择、蓝牙秤卡片、咖啡机屏幕识别、
+ * 「记一杯」Tab 组件：包含当前咖啡豆选择、咖啡机局域网实时曲线卡片、
  * 基础参数、单变量对比提示、分段变压/变流与 SCA 风味五维品鉴表单。
  */
 import { common } from '@kit.AbilityKit';
-import { captureShotPhoto, pickShotPhoto, scanShotDataUri, ShotPhotoOutcome } from '../data/ImageUtil';
 import {
-  Bean, CmpRow, COMMON_TASTE, CURVES, DEFECTS, DEFAULT_BASE, FLAVORS, FlavorGroup,
+  Bean, BeanBatch, CmpRow, COMMON_TASTE, CURVES, DEFECTS, DEFAULT_BASE, FLAVORS, FlavorGroup,
   FlowSample, RAMPS, ScreenProfile, Seg, SENS, SensorDef, sensorOf, Sensory, Shot,
   Snapshot, Taster, Theme, themeOf, TRIGS, zeroSensory
 } from '../model/Model';
 import {
-  ageOn, compareRows, copyFlowSamples, copyScreenProfile, copySeg, copySnapshot,
-  decodePre, derive, diffLabelOf, encodePre, modeKind, num, preBarHint, segDefaults,
-  shotRow, snapRow, uuid
+  activeBatchOf, ageOn, compareRows, copyFlowSamples, copyScreenProfile, copySeg, copySnapshot,
+  decodePre, derive, diffLabelOf, dispProfileName, encodePre, inferModeFromProfile,
+  modeKind, num, ParsedOliwareShot, preBarHint, segDefaults, shotRow, snapRow, uuid
 } from '../model/Logic';
+import {
+  BackupShotOption, fetchOliwareShotList, fetchOliwareShotProfile,
+  OliwareShotFile, pickBackupShotProfiles
+} from '../data/OliwareClient';
 import { AgeProgressBar, ScreenProfileSection } from './CurveCharts';
-import { ScaleCard } from './ScaleCard';
+import { MachineLiveCard } from './MachineLiveCard';
 
 @Extend(Column)
 function cardBox(bg: string, line: string) {
@@ -49,7 +52,7 @@ function softBtn(bg: string, ink: string, line: string) {
 export struct BrewTab {
   @Prop @Watch('onLoadRequested') loadRev: number = 0;
   @Prop rev: number = 0;
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop chartWidth: number = 280;
   @Prop beansCount: number = 0;
@@ -66,6 +69,8 @@ export struct BrewTab {
   @Prop schema: string = 'coffee-log/1.3';
   @Prop modes: string[] = [];
   @Prop customTags: string[] = [];
+  @Prop machineHost: string = '';
+  @Prop profileAliases: Record<string, string> = {};
 
   getCurrentBean: () => Bean | null = (): Bean | null => null;
   getBeanShots: (beanId: string) => Shot[] = (): Shot[] => [];
@@ -75,6 +80,7 @@ export struct BrewTab {
 
   onOpenBeanPicker: () => void = () => {};
   onOpenNewBean: () => void = () => {};
+  onOpenSettings: () => void = () => {};
   onChangeCmpBase: (base: string) => void = () => {};
   onAddCustomTag: (tag: string) => boolean = (): boolean => false;
   onRememberTaster: (who: string) => void = () => {};
@@ -114,6 +120,7 @@ export struct BrewTab {
   @State tasters: Taster[] = [];
   @State editingId: string = '';
   @State editingCreatedAt: string = '';
+  @State editingBatchId: string = '';
   @State editingOldFlow: FlowSample[] = [];
   @State pendingFlow: FlowSample[] = [];
   @State flowPending: boolean = false;
@@ -125,6 +132,9 @@ export struct BrewTab {
   @State tasterOpen: boolean = false;
   @State tWho: string = '';
   @State tText: string = '';
+  @State importBusy: boolean = false;
+  @State onlineShotFiles: OliwareShotFile[] = [];
+  @State backupShotOptions: BackupShotOption[] = [];
 
   aboutToAppear(): void {
     this.onLoadRequested();
@@ -147,6 +157,7 @@ export struct BrewTab {
     const b: Bean | null = this.getCurrentBean();
     this.editingId = '';
     this.editingCreatedAt = '';
+    this.editingBatchId = '';
     this.editingOldFlow = [];
     this.justSaved = false;
     this.fShotPhoto = '';
@@ -240,6 +251,7 @@ export struct BrewTab {
     this.flowPending = false;
     this.editingId = r.id;
     this.editingCreatedAt = r.createdAt;
+    this.editingBatchId = r.batchId || '';
     this.editingOldFlow = copyFlowSamples(r.flowSamples);
     this.justSaved = false;
   }
@@ -259,6 +271,7 @@ export struct BrewTab {
     this.applyShot(arr[0]);
     this.editingId = '';
     this.editingCreatedAt = '';
+    this.editingBatchId = '';
     this.editingOldFlow = [];
     this.justSaved = false;
     this.fShotPhoto = '';
@@ -365,66 +378,10 @@ export struct BrewTab {
     this.segs = this.segs.filter((s: Seg, idx: number): boolean => idx !== i);
   }
 
-  private applyShotPhotoOutcome(out: ShotPhotoOutcome): void {
-    if (out.img === '') {
-      if (out.message !== '') {
-        this.onToast(out.message);
-      }
-      return;
-    }
-    this.fShotPhoto = this.storeMedia(out.img);
-    this.fScreenProfile = out.profile;
-    this.shotPhotoMessage = out.message;
-    if (out.profile !== null) {
-      this.fTime = `${out.profile.duration}`;
-    }
-    this.onToast(out.message !== '' ? out.message : '照片已加入，保存这杯后留存');
-  }
-
-  private async takeShotPhoto(): Promise<void> {
-    if (this.shotPhotoBusy) {
-      return;
-    }
-    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.shotPhotoBusy = true;
-    const out = await captureShotPhoto(ctx);
-    this.shotPhotoBusy = false;
-    this.applyShotPhotoOutcome(out);
-  }
-
-  private async chooseShotPhoto(): Promise<void> {
-    if (this.shotPhotoBusy) {
-      return;
-    }
-    this.shotPhotoBusy = true;
-    const out = await pickShotPhoto();
-    this.shotPhotoBusy = false;
-    this.applyShotPhotoOutcome(out);
-  }
-
-  private async rescanFormPhoto(): Promise<void> {
-    if (this.shotPhotoBusy || this.fShotPhoto === '') {
-      return;
-    }
-    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.shotPhotoBusy = true;
-    const out = await scanShotDataUri(ctx, this.fShotPhoto);
-    this.shotPhotoBusy = false;
-    if (out.profile === null) {
-      this.onToast(out.message);
-      return;
-    }
-    this.fScreenProfile = out.profile;
-    this.shotPhotoMessage = out.message;
-    this.fTime = `${out.profile.duration}`;
-    this.onToast(out.message);
-  }
-
-  private removeShotPhoto(): void {
-    this.fShotPhoto = '';
+  private clearCapturedProfile(): void {
     this.fScreenProfile = null;
     this.shotPhotoMessage = '';
-    this.onToast('已移除照片，保存这杯后生效');
+    this.onToast('已清除本次曲线');
   }
 
   private setSensory(key: string, n: number): void {
@@ -525,11 +482,16 @@ export struct BrewTab {
       ? copyFlowSamples(this.pendingFlow)
       : (wasNew ? [] : this.editingOldFlow);
 
+    const activeBatch: BeanBatch | null = activeBatchOf(b);
+    const batchId: string | undefined = wasNew
+      ? (activeBatch !== null ? activeBatch.id : undefined)
+      : (this.editingBatchId !== '' ? this.editingBatchId : undefined);
     const shot: Shot = {
       id: wasNew ? uuid() : this.editingId,
       createdAt: createdAt,
       schema: this.schema,
       beanId: b.id,
+      batchId: batchId,
       presetId: this.presetId,
       dose: this.fDose.trim(),
       grind: this.fGrind.trim(),
@@ -563,6 +525,7 @@ export struct BrewTab {
 
     this.editingId = '';
     this.editingCreatedAt = '';
+    this.editingBatchId = '';
     this.editingOldFlow = [];
     this.pendingFlow = [];
     this.flowPending = false;
@@ -589,7 +552,7 @@ export struct BrewTab {
   chipBtn(label: string, on: boolean, cb: () => void) {
     Text(label)
       .fontSize(12.5)
-      .fontColor(on ? '#FFFFFF' : this.t().ink)
+      .fontColor(on ? this.t().onBrand : this.t().ink)
       .backgroundColor(on ? this.t().brand : this.t().chip)
       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
       .borderRadius(14)
@@ -597,68 +560,165 @@ export struct BrewTab {
       .onClick(() => cb())
   }
 
-  @Builder
-  shotPhotoCard() {
-    Column() {
-      this.cardTitle('咖啡机屏幕', '拍照并提取曲线')
-      Text('自动读取萃取秒数、压力与流量曲线；原始照片会本地独立缓存并同步到 NAS。')
-        .tinyText(this.t().muted)
-      if (this.fShotPhoto !== '') {
-        Image(this.fShotPhoto)
-          .width('100%')
-          .height(this.isWide ? 300 : 220)
-          .objectFit(ImageFit.Contain)
-          .backgroundColor(this.t().field)
-          .borderRadius(8)
-          .margin({ top: 8 })
-          .onClick(() => this.onPreviewPhoto(this.fShotPhoto))
-        Text('点图片可放大。').tinyText(this.t().faint).margin({ top: 5 })
-        if (this.fScreenProfile !== null) {
-          ScreenProfileSection({
-            profile: this.fScreenProfile,
-            themeName: this.themeName,
-            chartWidth: this.chartWidth
-          })
-        } else if (this.shotPhotoMessage !== '') {
-          Text(this.shotPhotoMessage).tinyText(this.t().warn).margin({ top: 6 })
-        }
-        Button(this.shotPhotoBusy ? '正在识别屏幕曲线…' : '重新识别屏幕曲线')
-          .softBtn(this.t().okbg, this.t().ok, this.t().line)
-          .width('100%').height(38).margin({ top: 8 })
-          .enabled(!this.shotPhotoBusy)
-          .onClick(() => this.rescanFormPhoto())
-        Button('重新拍照')
-          .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .width('100%').height(38).margin({ top: 6 })
-          .enabled(!this.shotPhotoBusy)
-          .onClick(() => this.takeShotPhoto())
-        Button('从相册更换')
-          .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .width('100%').height(38).margin({ top: 6 })
-          .enabled(!this.shotPhotoBusy)
-          .onClick(() => this.chooseShotPhoto())
-        Button('移除照片')
-          .fontSize(13).fontColor(this.t().danger)
-          .backgroundColor(this.t().card)
-          .border({ width: 1, color: this.t().line })
-          .borderRadius(8)
-          .width('100%').height(38).margin({ top: 6 })
-          .enabled(!this.shotPhotoBusy)
-          .onClick(() => this.removeShotPhoto())
-      } else {
-        Button('拍照')
-          .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .width('100%').height(40).margin({ top: 8 })
-          .enabled(!this.shotPhotoBusy)
-          .onClick(() => this.takeShotPhoto())
-        Button('从相册选')
-          .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .width('100%').height(40).margin({ top: 6 })
-          .enabled(!this.shotPhotoBusy)
-          .onClick(() => this.chooseShotPhoto())
+  private applyImportedShot(parsed: ParsedOliwareShot, sourceLabel: string): void {
+    this.fScreenProfile = parsed.profile;
+    // 编辑已有记录时，仅当字段为空或非编辑态才回填参数，避免覆盖已手动校准的数值
+    if (this.editingId === '' || this.fTime.trim() === '') {
+      this.fTime = `${parsed.durationSec}`;
+    }
+    if (parsed.weightG > 0 && (this.editingId === '' || this.fYield.trim() === '')) {
+      this.fYield = parsed.weightG.toFixed(1);
+    }
+    if (parsed.tempC > 0 && (this.editingId === '' || this.fTemp.trim() === '')) {
+      this.fTemp = `${parsed.tempC}`;
+    }
+    if (parsed.peakBar > 0 && (this.editingId === '' || this.fPressure.trim() === '')) {
+      this.fPressure = `${parsed.peakBar}`;
+    }
+    if (parsed.profileName && parsed.profileName !== '实时直采') {
+      if (this.editingId === '' || this.fCurve.trim() === '') {
+        this.fCurve = parsed.profileName;
       }
-      if (this.shotPhotoBusy) {
-        Text('正在识别屏幕曲线…').tinyText(this.t().muted).margin({ top: 6 })
+      if (this.editingId === '') {
+        this.fMode = inferModeFromProfile(parsed.profileName);
+      }
+    }
+    this.onlineShotFiles = [];
+    this.backupShotOptions = [];
+    const profDisp: string = parsed.profileName ? ` · ${dispProfileName(parsed.profileName, this.profileAliases)}` : '';
+    this.onToast(`已从${sourceLabel}补录曲线：${parsed.durationSec}s · ${parsed.peakBar.toFixed(1)} bar${profDisp}`);
+  }
+
+  private async handleLoadOnlineShots(): Promise<void> {
+    if (this.machineHost.trim() === '') {
+      this.onToast('请先在设置里填写咖啡机局域网地址');
+      this.onOpenSettings();
+      return;
+    }
+    this.importBusy = true;
+    this.backupShotOptions = [];
+    const list: OliwareShotFile[] = await fetchOliwareShotList(this.machineHost);
+    this.importBusy = false;
+    if (list.length === 0) {
+      this.onToast('未获取到机内历史曲线（请确认机器待机且在线）');
+      return;
+    }
+    this.onlineShotFiles = list.slice(0, 12);
+    this.onToast(`已拉取最近 ${this.onlineShotFiles.length} 条机内记录，点选导入`);
+  }
+
+  private async handleSelectOnlineShot(fileName: string): Promise<void> {
+    this.importBusy = true;
+    const parsed: ParsedOliwareShot | null = await fetchOliwareShotProfile(this.machineHost, fileName);
+    this.importBusy = false;
+    if (parsed === null) {
+      this.onToast(`读取 ${fileName} 失败（请确认机器处于待机态）`);
+      return;
+    }
+    this.applyImportedShot(parsed, `咖啡机(${fileName})`);
+  }
+
+  private async handleImportFromBackup(): Promise<void> {
+    const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.importBusy = true;
+    this.onlineShotFiles = [];
+    const opts: BackupShotOption[] = await pickBackupShotProfiles(ctx);
+    this.importBusy = false;
+    if (opts.length === 0) {
+      this.onToast('未在所选文件中找到可导入的萃取曲线');
+      return;
+    }
+    if (opts.length === 1) {
+      this.applyImportedShot(opts[0].parsed, '备份文件');
+      return;
+    }
+    this.backupShotOptions = opts.slice(0, 15);
+    this.onToast(`备份含 ${opts.length} 条曲线，请点选要补录的一条`);
+  }
+
+  @Builder
+  capturedCurveCard() {
+    Column() {
+      Row() {
+        Text(this.fScreenProfile !== null ? '已记录萃取曲线' : '补充萃取曲线')
+          .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+        Text(this.fScreenProfile !== null ? '随本杯保存' : '支持在线 API / 备份')
+          .tinyText(this.t().faint).margin({ left: 8 })
+        Blank()
+        if (this.fScreenProfile !== null) {
+          Text('清除')
+            .fontSize(12).fontColor(this.t().danger).padding({ left: 8, top: 2, bottom: 2 })
+            .onClick(() => this.clearCapturedProfile())
+        }
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        Button(this.importBusy ? '读取中…' : '从咖啡机补录')
+          .softBtn(this.t().soft, this.t().brand, this.t().line)
+          .layoutWeight(1).height(34).fontSize(12.5)
+          .enabled(!this.importBusy)
+          .onClick(() => this.handleLoadOnlineShots())
+        Button('从备份文件导入')
+          .softBtn(this.t().soft, this.t().ink, this.t().line)
+          .layoutWeight(1).height(34).fontSize(12.5)
+          .enabled(!this.importBusy)
+          .onClick(() => this.handleImportFromBackup())
+      }
+      .width('100%').margin({ top: 8 })
+
+      if (this.onlineShotFiles.length > 0) {
+        Column({ space: 4 }) {
+          Row() {
+            Text('选择机内历史 .bin（最新在前）').tinyText(this.t().muted)
+            Blank()
+            Text('收起').fontSize(11.5).fontColor(this.t().faint)
+              .onClick(() => { this.onlineShotFiles = []; })
+          }.width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.onlineShotFiles, (item: OliwareShotFile) => {
+              Text(`${item.f} (${(item.sz / 1024).toFixed(1)}K)`)
+                .fontSize(11.5).fontColor(this.t().brand)
+                .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                .margin({ right: 6, bottom: 6 })
+                .backgroundColor(this.t().field)
+                .border({ width: 1, color: this.t().line }).borderRadius(12)
+                .onClick(() => this.handleSelectOnlineShot(item.f))
+            }, (item: OliwareShotFile) => item.f)
+          }.width('100%').margin({ top: 4 })
+        }
+        .width('100%').padding(8).backgroundColor(this.t().soft).borderRadius(8).margin({ top: 8 })
+      }
+
+      if (this.backupShotOptions.length > 0) {
+        Column({ space: 6 }) {
+          Row() {
+            Text('选择备份中的一条萃取曲线').tinyText(this.t().muted)
+            Blank()
+            Text('收起').fontSize(11.5).fontColor(this.t().faint)
+              .onClick(() => { this.backupShotOptions = []; })
+          }.width('100%')
+          ForEach(this.backupShotOptions, (opt: BackupShotOption, idx: number) => {
+            Row() {
+              Column() {
+                Text(opt.title).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().ink).maxLines(1)
+                Text(opt.subtitle).tinyText(this.t().muted)
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Text('选用').fontSize(12).fontColor(this.t().brand).padding({ left: 8 })
+            }
+            .width('100%').padding(8).backgroundColor(this.t().field).borderRadius(8)
+            .onClick(() => this.applyImportedShot(opt.parsed, '备份文件'))
+          }, (opt: BackupShotOption, idx: number) => `${idx}:${opt.title}`)
+        }
+        .width('100%').padding(8).backgroundColor(this.t().soft).borderRadius(8).margin({ top: 8 })
+      }
+
+      if (this.fScreenProfile !== null) {
+        ScreenProfileSection({
+          profile: this.fScreenProfile,
+          themeName: this.themeName,
+          chartWidth: this.chartWidth
+        })
       }
     }
     .cardBox(this.t().card, this.t().line)
@@ -703,7 +763,7 @@ export struct BrewTab {
           Select(RAMPS.map((x: string): SelectOption => { return { value: x }; }))
             .selected(RAMPS.indexOf(this.fRamp))
             .value(this.fRamp)
-            .height(36).font({ size: 13 })
+            .height(36).font({ size: 13 }).fontColor(this.t().ink)
             .onSelect((i: number) => { this.fRamp = RAMPS[i]; })
         }
         .layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -733,7 +793,7 @@ export struct BrewTab {
       Text('其它（手动过程 / 水质 / 粉饼等，写一句即可）')
         .tinyText(this.t().muted).margin({ top: 10 })
       TextArea({ text: this.fMisc, placeholder: '例：纯净水；WDT+布粉；布粉均匀无结块' })
-        .height(64).fontSize(13)
+        .height(64).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field).borderRadius(7)
         .onChange((v: string) => { this.fMisc = v; })
     }
@@ -744,7 +804,7 @@ export struct BrewTab {
         this.cardTitle('机器内置曲线', '本机自带，无需分段')
         Text('曲线形状由机器决定，这里只记录名称。').tinyText(this.t().faint)
         TextInput({ text: this.fCurve, placeholder: '如：经典浓缩 / E61曲线' })
-          .height(38).fontSize(13)
+          .height(38).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
           .backgroundColor(this.t().field).borderRadius(7)
           .margin({ top: 8 })
           .onChange((v: string) => { this.fCurve = v; })
@@ -774,7 +834,7 @@ export struct BrewTab {
           Select([{ value: '预设分段' }, { value: '手动实时' }])
             .selected(this.fOpMode === '手动实时' ? 1 : 0)
             .value(this.fOpMode)
-            .height(32).font({ size: 12 })
+            .height(32).font({ size: 12 }).fontColor(this.t().ink)
             .onSelect((i: number) => {
               this.fOpMode = i === 1 ? '手动实时' : '预设分段';
             })
@@ -815,7 +875,7 @@ export struct BrewTab {
                   Select(TRIGS.map((x: string): SelectOption => { return { value: x }; }))
                     .selected(TRIGS.indexOf(s.trig))
                     .value(s.trig)
-                    .height(36).font({ size: 12 })
+                    .height(36).font({ size: 12 }).fontColor(this.t().ink)
                     .onSelect((j: number) => this.setSeg(i, 'trig', TRIGS[j]))
                 }
                 .layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -931,7 +991,7 @@ export struct BrewTab {
 
       Row({ space: 6 }) {
         TextInput({ text: this.newTag, placeholder: '自定义风味词，如：白桃、话梅' })
-          .layoutWeight(1).height(36).fontSize(13)
+          .layoutWeight(1).height(36).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
           .backgroundColor(this.t().field).borderRadius(7)
           .onChange((v: string) => { this.newTag = v; })
         Button('＋ 加一个')
@@ -967,7 +1027,7 @@ export struct BrewTab {
               Text(`${n}`)
                 .fontSize(12)
                 .width(30).height(26).textAlign(TextAlign.Center)
-                .fontColor(n <= sensorOf(this.sensory, s.key) ? '#FFFFFF' : this.t().muted)
+                .fontColor(n <= sensorOf(this.sensory, s.key) ? this.t().onBrand : this.t().muted)
                 .backgroundColor(n <= sensorOf(this.sensory, s.key) ? this.t().brand2 : this.t().chip)
                 .borderRadius(6).margin({ right: 5 })
                 .onClick(() => this.setSensory(s.key, n))
@@ -993,7 +1053,7 @@ export struct BrewTab {
 
       Text('一句话备注').tinyText(this.t().muted).margin({ top: 8 })
       TextArea({ text: this.fNote, placeholder: '例：甜感回来，尾段稍苦，下次降 1 度' })
-        .height(60).fontSize(13)
+        .height(60).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field).borderRadius(7)
         .onChange((v: string) => { this.fNote = v; })
 
@@ -1016,13 +1076,13 @@ export struct BrewTab {
         }, (t: Taster, i: number) => `${i}-${t.who}`)
         Row({ space: 6 }) {
           TextInput({ text: this.tWho, placeholder: '谁品鉴（如：家人）' })
-            .layoutWeight(1).height(36).fontSize(13)
+            .layoutWeight(1).height(36).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
             .backgroundColor(this.t().field).borderRadius(7)
             .onChange((v: string) => { this.tWho = v; })
         }
         .width('100%').margin({ top: 4 })
         TextArea({ text: this.tText, placeholder: 'TA 的感受，可以多写几句' })
-          .height(60).fontSize(13)
+          .height(60).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
           .backgroundColor(this.t().field).borderRadius(7)
           .margin({ top: 6 })
           .onChange((v: string) => { this.tText = v; })
@@ -1106,26 +1166,36 @@ export struct BrewTab {
         }
         .width('100%').margin({ bottom: 10 })
 
-        ScaleCard({
+        MachineLiveCard({
           themeName: this.themeName,
-          targetTime: this.fTime,
+          chartWidth: this.chartWidth,
+          machineHost: this.machineHost,
+          profileAliases: this.profileAliases,
           onDoseMeasured: (doseText: string) => {
             this.fDose = doseText;
           },
-          onBrewFinished: (yieldText: string, timeText: string, samples: FlowSample[]) => {
-            if (yieldText !== '') {
-              this.fYield = yieldText;
+          onProfileCaptured: (profile: ScreenProfile, avgTemp: number, peakBar: number, yieldG: number, profileName: string, _brewTarget: number) => {
+            this.fScreenProfile = profile;
+            this.fTime = `${profile.duration}`;
+            if (yieldG > 0) {
+              this.fYield = yieldG.toFixed(1);
             }
-            if (timeText !== '') {
-              this.fTime = timeText;
+            if (avgTemp > 0) {
+              this.fTemp = `${avgTemp}`;
             }
-            this.pendingFlow = samples;
-            this.flowPending = samples.length > 0;
+            if (peakBar > 0) {
+              this.fPressure = `${peakBar}`;
+            }
+            if (profileName !== '' && profileName !== '实时直采') {
+              this.fCurve = profileName;
+              this.fMode = inferModeFromProfile(profileName);
+            }
           },
+          onOpenSettings: () => this.onOpenSettings(),
           onToast: this.onToast
         })
 
-        this.shotPhotoCard()
+        this.capturedCurveCard()
 
         Column() {
           this.cardTitle('基础参数', '只显示这一层')
@@ -1193,7 +1263,7 @@ export struct BrewTab {
               Select(this.modes.map((m: string): SelectOption => { return { value: m }; }))
                 .selected(Math.max(0, this.modes.indexOf(this.fMode)))
                 .value(this.fMode)
-                .height(36).font({ size: 13 })
+                .height(36).font({ size: 13 }).fontColor(this.t().ink)
                 .onSelect((i: number) => {
                   const m: string = this.modes[i];
                   this.fMode = m;
@@ -1331,7 +1401,7 @@ export struct BrewTab {
 
         Button(this.editingId !== '' ? '保存这杯的修改' : '保存这一杯')
           .width('100%').height(46).fontSize(15).fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFF').backgroundColor(this.t().brand).borderRadius(10)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
           .onClick(() => this.handleSave(false))
 
         if (this.justSaved) {

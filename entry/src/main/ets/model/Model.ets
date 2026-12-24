@@ -48,6 +48,19 @@ export interface Snapshot {
   segs: Seg[];
 }
 
+/** 同款咖啡豆的单次复购批次；最新一条为当前在喝批次，并镜像到 Bean 顶层字段保持向后兼容。 */
+export interface BeanBatch {
+  id: string;
+  roastDate: string;
+  packG: string;
+  packPrice: string;
+  packLeft: string;
+  packLeftAt: string;
+  openedAt: string;
+  finishedAt?: string;
+  note?: string;
+}
+
 export interface Bean {
   id: string;
   name: string;
@@ -78,6 +91,8 @@ export interface Bean {
   favorite?: boolean;
   cardColor?: string;
   cardStyle?: string;
+  /** 同款复购历史批次（可选；仅在登记复购后存在，旧档案无此字段）。 */
+  batches?: BeanBatch[];
 }
 
 /** 豆仓卡片底色：低饱和、深色字都能看清。 */
@@ -114,26 +129,41 @@ export interface FlowSample {
   flow: number;
 }
 
-/** 咖啡机屏幕照片还原出的一个时间点；压力 bar，流量 ml/s。 */
+/** 咖啡机过程曲线的一个时间点；压力 bar，流量 ml/s，液重 g，温度 °C，阶段 s，目标压力 bar（均可选，向后兼容旧记录）。 */
 export interface ScreenSample {
   ms: number;
   pressure: number;
   flow: number;
+  weight?: number;
+  groupTemp?: number;
+  boilerTemp?: number;
+  steamTemp?: number;
+  state?: number;
+  /** 目标/拨杆压力（bar，来自机内 .bin 的 pdl_cdbar） */
+  targetPressure?: number;
+  /** 目标流速（ml/s，来自实时遥测） */
+  targetFlow?: number;
 }
 
-/** 从咖啡机屏幕照片提取的过程曲线，数值为图片识别约值。 */
+/** 咖啡机萃取过程曲线（支持实时直采与历史兼容）。 */
 export interface ScreenProfile {
   version: number;
   /** 屏幕显示的总萃取秒数。 */
   duration: number;
-  /** 屏幕上的杯型或模式文字，例如「双杯」。 */
+  /** 预浸秒数（可选）。 */
+  preinfSec?: number;
+  /** 目标水温 °C（可选，来自机内 .bin 头或萃取设定）。 */
+  targetTemp?: number;
+  /** 屏幕上的杯型或模式文字，例如「实时直采」。 */
   mode: string;
   /** 两条曲线是否各自有足够像素完成刻度还原。 */
   hasPressure: boolean;
   hasFlow: boolean;
   pressureMax: number;
   flowMax: number;
-  /** ok=两条曲线齐全；partial=至少一条不完整。 */
+  /** 本杯最大液重 g（可选）。 */
+  weightMax?: number;
+  /** ok=曲线齐全；partial=部分数据。 */
   status: string;
   samples: ScreenSample[];
   extractedAt: string;
@@ -189,8 +219,12 @@ export interface Shot {
   flowSamples?: FlowSample[];
   /** 可选；咖啡机屏幕照片，压缩后的 JPEG data URI，随记录一起同步。 */
   photo?: string;
-  /** 可选；从屏幕照片提取的萃取时间、压力与流量曲线。 */
+  /** 可选；从屏幕照片或实时/机内记录提取的萃取时间、压力与流量曲线。 */
   screenProfile?: ScreenProfile;
+  /** 可选；关联的机内 /o1y/shots/ 文件名（如 "0014.bin"），用于批量补录自动去重。 */
+  machineShotFile?: string;
+  /** 可选；所属豆子复购批次 ID，用于单卡多批次独立计量与历史养豆天数保真。 */
+  batchId?: string;
 }
 
 export interface MachineCombo {
@@ -257,6 +291,8 @@ export interface AppDoc {
   cmpBase: string;
   theme: string;
   logFilter: LogFilter;
+  /** 本地维护的方案中文名称映射表（原始英文名 -> 中文显示名） */
+  profileAliases?: Record<string, string>;
 }
 
 export interface SensorDef {
@@ -284,6 +320,7 @@ export interface Preset {
 export interface Theme {
   brand: string;
   brand2: string;
+  onBrand: string;
   coffee: string;
   bg: string;
   screen: string;
@@ -397,10 +434,11 @@ export const PRESETS: PresetTable = {
   }
 };
 
-export const THEME_NAMES: string[] = ['classic', 'dark', 'warm', 'graphite', 'rose', 'amber'];
-export const THEME_LABELS: string[] = ['经典蓝', '深墨', '暖白', '石墨', '粉系', '橙系'];
+export const THEME_NAMES: string[] = ['obsidian', 'classic', 'dark', 'warm', 'graphite', 'rose', 'amber'];
+export const THEME_LABELS: string[] = ['曜石金', '经典蓝', '深墨', '暖白', '石墨', '粉系', '橙系'];
 
 export interface ThemeTable {
+  obsidian: Theme;
   classic: Theme;
   dark: Theme;
   warm: Theme;
@@ -410,38 +448,44 @@ export interface ThemeTable {
 }
 
 export const THEMES: ThemeTable = {
+  obsidian: {
+    brand: '#dbbb7d', brand2: '#e3c68d', onBrand: '#171309', coffee: '#86d7f5', bg: '#000000', screen: '#0c0c0b',
+    card: '#141413', line: '#272726', ink: '#f0ede6', muted: '#999995', faint: '#6d6c68',
+    ok: '#8ad6bb', warn: '#ee9b7b', danger: '#f87171', field: '#121211', soft: '#1c1c1b',
+    chip: '#191918', okbg: '#102218', okline: '#235737', warnbg: '#29160d', warnline: '#7c3a1a'
+  },
   classic: {
-    brand: '#1f3a5f', brand2: '#2c5282', coffee: '#8a5a3b', bg: '#eef1f5', screen: '#f7f8fa',
+    brand: '#1f3a5f', brand2: '#2c5282', onBrand: '#ffffff', coffee: '#8a5a3b', bg: '#eef1f5', screen: '#f7f8fa',
     card: '#ffffff', line: '#dfe4ea', ink: '#1b2733', muted: '#66707d', faint: '#929ba6',
     ok: '#2f7d5b', warn: '#b0631a', danger: '#b4453f', field: '#f4f6f8', soft: '#f7f9fb',
     chip: '#f0f2f5', okbg: '#eef7f1', okline: '#cfe6d8', warnbg: '#fff6ea', warnline: '#f0dcbf'
   },
   dark: {
-    brand: '#5c8fc4', brand2: '#6fa0d4', coffee: '#d3a077', bg: '#141a21', screen: '#1b232c',
+    brand: '#5c8fc4', brand2: '#6fa0d4', onBrand: '#ffffff', coffee: '#d3a077', bg: '#141a21', screen: '#1b232c',
     card: '#232d38', line: '#34404e', ink: '#e6ebf0', muted: '#aab5c1', faint: '#7d8a97',
     ok: '#5cbf8f', warn: '#d9a24a', danger: '#d97b74', field: '#2b3642', soft: '#242f3b',
     chip: '#2b3642', okbg: '#213a30', okline: '#33584a', warnbg: '#3d3120', warnline: '#5c4826'
   },
   warm: {
-    brand: '#6d5a45', brand2: '#8a7358', coffee: '#a07450', bg: '#f5f1ea', screen: '#faf7f1',
+    brand: '#6d5a45', brand2: '#8a7358', onBrand: '#ffffff', coffee: '#a07450', bg: '#f5f1ea', screen: '#faf7f1',
     card: '#fffdf9', line: '#e7dfd2', ink: '#3a332a', muted: '#7d7466', faint: '#a9a091',
     ok: '#5c8a6a', warn: '#b8823a', danger: '#b45a52', field: '#f2ede4', soft: '#faf6ef',
     chip: '#f0ebe1', okbg: '#eef4ea', okline: '#d3e2cd', warnbg: '#faf0dd', warnline: '#ecd5a8'
   },
   graphite: {
-    brand: '#37474f', brand2: '#4a5c66', coffee: '#7d8a6f', bg: '#e8ebed', screen: '#f2f4f5',
+    brand: '#37474f', brand2: '#4a5c66', onBrand: '#ffffff', coffee: '#7d8a6f', bg: '#e8ebed', screen: '#f2f4f5',
     card: '#ffffff', line: '#d5dadd', ink: '#263238', muted: '#60707a', faint: '#9aa5ac',
     ok: '#4e8065', warn: '#9d7533', danger: '#a94f49', field: '#eef1f2', soft: '#f5f7f8',
     chip: '#ebedef', okbg: '#ecf3ef', okline: '#c9dbd0', warnbg: '#f8f1e4', warnline: '#e5d3b2'
   },
   rose: {
-    brand: '#9c4a63', brand2: '#b45c76', coffee: '#a8616f', bg: '#f7eef1', screen: '#fcf6f8',
+    brand: '#9c4a63', brand2: '#b45c76', onBrand: '#ffffff', coffee: '#a8616f', bg: '#f7eef1', screen: '#fcf6f8',
     card: '#ffffff', line: '#edd9e0', ink: '#3d2b31', muted: '#8a7078', faint: '#b49aa2',
     ok: '#5a9c78', warn: '#b8823a', danger: '#b4455f', field: '#f9f0f3', soft: '#fdf8fa',
     chip: '#f7ecf0', okbg: '#eef6f0', okline: '#cfe4d5', warnbg: '#fbf1e2', warnline: '#ecd6b4'
   },
   amber: {
-    brand: '#a85a1e', brand2: '#c06f28', coffee: '#a86a35', bg: '#faf1e8', screen: '#fdf8f2',
+    brand: '#a85a1e', brand2: '#c06f28', onBrand: '#ffffff', coffee: '#a86a35', bg: '#faf1e8', screen: '#fdf8f2',
     card: '#ffffff', line: '#efdfcb', ink: '#3a2e22', muted: '#85725e', faint: '#b1a08c',
     ok: '#5c8a5e', warn: '#b0631a', danger: '#a94b3f', field: '#f8f1e8', soft: '#fdf8f2',
     chip: '#f6ecdf', okbg: '#eef5ec', okline: '#cfdfc9', warnbg: '#fbf0df', warnline: '#ecd1a8'
@@ -449,6 +493,9 @@ export const THEMES: ThemeTable = {
 };
 
 export function themeOf(name: string): Theme {
+  if (name === 'classic') {
+    return THEMES.classic;
+  }
   if (name === 'dark') {
     return THEMES.dark;
   }
@@ -464,7 +511,7 @@ export function themeOf(name: string): Theme {
   if (name === 'amber') {
     return THEMES.amber;
   }
-  return THEMES.classic;
+  return THEMES.obsidian;
 }
 
 export function sensorOf(s: Sensory | null, key: string): number {
@@ -503,6 +550,6 @@ export function newDoc(): AppDoc {
     machine: { espresso: p.machine, grinder: p.grinder },
     machineCombos: [], beans: [], shots: [], deleted: [],
     nickname: '', tasterNames: [], customTags: [],
-    cmpBase: 'prev', theme: 'classic', logFilter: defaultFilter()
+    cmpBase: 'prev', theme: 'obsidian', logFilter: defaultFilter(), profileAliases: {}
   };
 }

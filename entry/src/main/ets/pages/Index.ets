@@ -9,13 +9,18 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { syncSystemBarTheme } from '../entryability/EntryAbility';
 import { DEFAULT_SYNC_URL, Repo, SyncOutcome } from '../data/Repo';
+import { loadAiApiKey, saveAiApiKey } from '../data/SecretStore';
+import { discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup } from '../data/OliwareClient';
 import {
-  AppDoc, Bean, BEAN_COLORS, COMMON_TASTE, DEFAULT_BASE, FLAVORS, newDoc,
-  ScreenProfile, Seg, Shot, Theme, themeOf
+  AppDoc, Bean, BeanBatch, BEAN_COLORS, COMMON_TASTE, DEFAULT_BASE, FLAVORS, newDoc,
+  ScreenProfile, Seg, Shot, Theme, themeOf, zeroSensory
 } from '../model/Model';
 import {
-  beanUsage, bestShotOf, buildDocAnalytics, copySnapshot, daysSince, DocAnalytics,
-  emptyAnalytics, iso, normMode, normTrig, normalizeDoc, pad2, presetOf, snapshotFromShot, Usage
+  activeBatchOf, addBeanBatch, ageOn, batchCountOf, beanUsage, bestShotOf, buildDocAnalytics,
+  buildSingleShotExport, copySnapshot, daysSince, dispProfileName, DocAnalytics, emptyAnalytics,
+  inferModeFromProfile, iso, normMode, normTrig, normalizeDoc, pad2, ParsedOliwareShot, presetOf,
+  sanitizeProfileAliases, shotProfileRaw, SingleShotExportDoc, snapshotFromShot,
+  syncActiveBatchFromBean, todayIso, Usage, uuid
 } from '../model/Logic';
 import { BeanDraft, buildBeanFromDraft, editBeanDraft, newBeanDraft } from '../model/BeanDraft';
 import { BrewTab } from '../components/BrewTab';
@@ -52,7 +57,7 @@ struct Index {
   @State doc: AppDoc = newDoc();
   @State uiRev: number = 1;
   @State tab: number = 0;
-  @State themeName: string = 'classic';
+  @State themeName: string = 'obsidian';
   @State layoutWidth: number = 0;
   @State appVersionName: string = '2.0';
   @State appVersionCode: number = 0;
@@ -70,6 +75,13 @@ struct Index {
   @State calibOpen: boolean = false;
   @State calibBeanId: string = '';
   @State calibVal: string = '';
+  @State repurchaseOpen: boolean = false;
+  @State repurchaseBeanId: string = '';
+  @State repurchaseBeanName: string = '';
+  @State repurchaseDate: string = '';
+  @State repurchasePackG: string = '';
+  @State repurchasePackPrice: string = '';
+  @State repurchaseNote: string = '';
   @State detailId: string = '';
   @State previewPhotoUri: string = '';
 
@@ -79,6 +91,10 @@ struct Index {
   @State syncUrl: string = DEFAULT_SYNC_URL;
   @State syncToken: string = '';
   @State autoSync: boolean = true;
+  @State machineHost: string = '';
+  @State aiBaseUrl: string = '';
+  @State aiApiKey: string = '';
+  @State aiModel: string = '';
   @State syncing: boolean = false;
   @State syncMsg: string = '';
   @State lastSyncAt: number = 0;
@@ -89,7 +105,9 @@ struct Index {
   private ctx: common.UIAbilityContext | null = null;
   private toastTimer: number = -1;
   private syncTimer: number = -1;
-  private docRev: number = 0;
+  private startupSyncTimer: number = -1;
+  private docRev: number = 1;
+  private lastSyncedRev: number = 0;
   private syncPending: boolean = false;
 
   aboutToAppear(): void {
@@ -108,23 +126,35 @@ struct Index {
     const loaded: AppDoc = this.repo.init(ctx);
     this.doc = normalizeDoc(loaded);
     this.normalizeModesAndTriggers(this.doc);
-    this.repo.save(this.doc);
+    // 首帧不承担全量序列化与 fsync：延迟写入，若期间有编辑会被 commitDoc 的立即保存合并掉。
+    this.repo.saveDebounced(this.doc, 800, false);
 
-    this.themeName = this.doc.theme || 'classic';
+    this.themeName = this.doc.theme || 'obsidian';
     syncSystemBarTheme(ctx, this.themeName);
 
     this.nickInput = this.doc.nickname || '';
     this.syncUrl = this.repo.getSetting('url', DEFAULT_SYNC_URL);
     this.syncToken = this.repo.getSetting('token', '');
     this.autoSync = this.repo.getBool('auto', true);
+    this.machineHost = this.repo.getSetting('oliwareHost', '');
+    this.aiBaseUrl = this.repo.getSetting('aiBaseUrl', '');
+    this.aiModel = this.repo.getSetting('aiModel', 'deepseek-chat');
+    this.hydrateAiKey(ctx);
     this.loadRecentBeanColors();
 
     this.rebuildAnalytics();
     this.defaultBeanFromLastShot();
     this.brewLoadRev = this.brewLoadRev + 1;
 
-    if (this.autoSync) {
-      this.doSync(false);
+    if (this.autoSync && this.syncUrl.trim() !== '') {
+      // 延后首轮同步：让上面的延迟落盘先完成，避免 sync 内部的 flushPendingSave 把全量写盘拉回首帧；
+      // 期间若已手动同步过（lastSyncedRev 追上），这里直接跳过。
+      this.startupSyncTimer = setTimeout(() => {
+        this.startupSyncTimer = -1;
+        if (this.docRev !== this.lastSyncedRev) {
+          this.doSync(false);
+        }
+      }, 1200);
     }
   }
 
@@ -137,6 +167,10 @@ struct Index {
     if (this.syncTimer !== -1) {
       clearTimeout(this.syncTimer);
       this.syncTimer = -1;
+    }
+    if (this.startupSyncTimer !== -1) {
+      clearTimeout(this.startupSyncTimer);
+      this.startupSyncTimer = -1;
     }
   }
 
@@ -155,6 +189,11 @@ struct Index {
     }
     if (this.beanFormOpen) {
       this.beanFormOpen = false;
+      return true;
+    }
+    if (this.repurchaseOpen) {
+      this.repurchaseOpen = false;
+      this.repurchaseBeanId = '';
       return true;
     }
     if (this.calibOpen) {
@@ -184,6 +223,45 @@ struct Index {
   private chartWidth(): number {
     const available: number = this.layoutWidth > 0 ? this.layoutWidth - (this.isWide() ? 80 : 64) : 300;
     return Math.max(220, Math.min(this.isWide() ? 420 : 300, available));
+  }
+
+  /** AI Key 由系统 Asset Store 加密保存；首次升级时从旧 Preferences 值迁移。 */
+  private async hydrateAiKey(ctx: common.Context): Promise<void> {
+    try {
+      const key: string = await loadAiApiKey(ctx);
+      if (key !== '' && key !== this.aiApiKey) {
+        this.aiApiKey = key;
+      }
+    } catch (e) {
+      const be = e as BusinessError;
+      hilog.warn(0x0C0F, TAG, 'load ai key failed %{public}s', `${be.code}: ${be.message}`);
+    }
+  }
+
+  private async persistAiConfig(): Promise<void> {
+    this.aiBaseUrl = this.aiBaseUrl.trim();
+    this.aiApiKey = this.aiApiKey.trim();
+    this.aiModel = this.aiModel.trim() || 'deepseek-chat';
+    this.repo.setSetting('aiBaseUrl', this.aiBaseUrl);
+    this.repo.setSetting('aiModel', this.aiModel);
+    if (this.ctx === null) {
+      return;
+    }
+    let encrypted: boolean = true;
+    try {
+      encrypted = await saveAiApiKey(this.ctx, this.aiApiKey);
+    } catch (e) {
+      const be = e as BusinessError;
+      hilog.warn(0x0C0F, TAG, 'save ai key failed %{public}s', `${be.code}: ${be.message}`);
+      encrypted = false;
+    }
+    if (this.aiApiKey === '') {
+      this.toast('已清空 AI Key，将使用剪贴板模式');
+    } else if (encrypted) {
+      this.toast('AI 调参接口已保存（Key 已加密存储，仅本机）');
+    } else {
+      this.toast('AI 调参接口已保存（本机明文存储，未随 NAS 同步）');
+    }
   }
 
   private normalizeModesAndTriggers(d: AppDoc): void {
@@ -256,14 +334,19 @@ struct Index {
    * - debounced=false 立即原子写盘（保存记录、保存豆子、删除等关键动作）
    * - debounced=true 合并连续输入防抖写盘（如敲击机器名称），不再在主线程反复全量 JSON 深拷贝。
    */
-  private commitDoc(normalize: boolean, debounced: boolean = false): void {
+  private commitDoc(normalize: boolean, debounced: boolean = false, refreshAnalytics: boolean = true): void {
     this.docRev = this.docRev + 1;
     this.doc.updatedAt = Date.now();
     this.doc.exportedAt = new Date().toISOString();
     if (normalize) {
       this.normalizeModesAndTriggers(this.doc);
     }
-    this.rebuildAnalytics();
+    if (refreshAnalytics) {
+      this.rebuildAnalytics();
+    } else {
+      // 只改机器名/昵称/主题等展示字段时，跳过 O(N) 聚合，仅驱动子组件刷新
+      this.uiRev = this.uiRev + 1;
+    }
     if (debounced) {
       this.repo.saveDebounced(this.doc);
     } else {
@@ -276,7 +359,10 @@ struct Index {
   }
 
   private scheduleSync(): void {
-    if (!this.autoSync) {
+    if (!this.autoSync || this.syncUrl.trim() === '') {
+      return;
+    }
+    if (this.docRev === this.lastSyncedRev) {
       return;
     }
     if (this.syncing) {
@@ -301,7 +387,8 @@ struct Index {
     this.syncPending = false;
     this.syncMsg = '同步中…';
     const startedRev: number = this.docRev;
-    const out: SyncOutcome = await this.repo.sync(this.doc, this.syncUrl, this.syncToken);
+    const localDirty: boolean = this.docRev !== this.lastSyncedRev;
+    const out: SyncOutcome = await this.repo.sync(this.doc, this.syncUrl, this.syncToken, localDirty);
     const changedDuringSync: boolean = this.docRev !== startedRev;
     this.syncing = false;
 
@@ -324,6 +411,7 @@ struct Index {
           this.rebuildAnalytics();
         }
         this.lastSyncAt = Date.now();
+        this.lastSyncedRev = this.docRev;
         this.syncMsg = '已同步';
         if (manual) {
           this.toast(out.message);
@@ -509,10 +597,46 @@ struct Index {
     b.packLeft = v;
     b.packLeftAt = v !== '' ? new Date().toISOString() : '';
     b.updatedAt = Date.now();
+    syncActiveBatchFromBean(b);
     this.calibOpen = false;
     this.calibBeanId = '';
     this.commitDoc(false, false);
     this.toast(v ? '已按实际剩余校准用量' : '已取消校准');
+  }
+
+  private openRepurchaseSheet(b: Bean): void {
+    this.repurchaseBeanId = b.id;
+    this.repurchaseBeanName = b.name;
+    this.repurchaseDate = todayIso();
+    this.repurchasePackG = b.packG || '250';
+    this.repurchasePackPrice = b.packPrice || '';
+    this.repurchaseNote = '';
+    this.repurchaseOpen = true;
+  }
+
+  private handleSaveRepurchase(): void {
+    const b: Bean | undefined = this.doc.beans.find((x: Bean): boolean => x.id === this.repurchaseBeanId);
+    if (b === undefined) {
+      this.repurchaseOpen = false;
+      this.repurchaseBeanId = '';
+      return;
+    }
+    const dt: string = this.repurchaseDate.trim();
+    if (dt === '') {
+      this.toast('请填写新批次烘焙日期');
+      return;
+    }
+    const pg: string = this.repurchasePackG.trim();
+    if (pg !== '' && (isNaN(parseFloat(pg)) || parseFloat(pg) <= 0)) {
+      this.toast('请填有效包装克重');
+      return;
+    }
+    const updated: Bean = addBeanBatch(b, dt, pg, this.repurchasePackPrice.trim(), this.repurchaseNote.trim());
+    this.doc.beans = this.doc.beans.map((x: Bean): Bean => x.id === updated.id ? updated : x);
+    this.repurchaseOpen = false;
+    this.repurchaseBeanId = '';
+    this.commitDoc(false, false);
+    this.toast(`已登记「${updated.name}」第 ${batchCountOf(updated)} 批`);
   }
 
   private handleSaveShot(shot: Shot, isNew: boolean): void {
@@ -597,7 +721,7 @@ struct Index {
     if (this.ctx !== null) {
       syncSystemBarTheme(this.ctx, name);
     }
-    this.commitDoc(false, false);
+    this.commitDoc(false, false, false);
   }
 
   private async handleExportBackup(): Promise<void> {
@@ -606,6 +730,165 @@ struct Index {
     }
     const msg: string = await this.repo.exportBackup(this.ctx, this.doc);
     this.toast(msg);
+  }
+
+  private async handleBackupMachine(): Promise<void> {
+    if (this.ctx === null) {
+      return;
+    }
+    this.toast('正在从咖啡机读取方案与历史记录…');
+    const msg: string = await exportOliwareMachineBackup(this.ctx, this.machineHost);
+    this.toast(msg);
+  }
+
+  private async handleDiscoverMachine(): Promise<void> {
+    this.toast('正在搜索局域网咖啡机…');
+    const found: DiscoveredMachine | null = await discoverOliwareMachine();
+    if (found === null) {
+      this.toast('未发现 oliware.local，请确认咖啡机已连上同一 Wi-Fi');
+      return;
+    }
+    this.machineHost = found.host;
+    this.repo.setSetting('oliwareHost', found.host);
+    this.toast(`已发现咖啡机：${found.host}`);
+  }
+
+  private knownProfileNames(): string[] {
+    const seen: Set<string> = new Set<string>();
+    const list: string[] = [];
+    this.doc.shots.forEach((s: Shot) => {
+      const raw: string = shotProfileRaw(s);
+      if (raw !== '' && !seen.has(raw)) {
+        seen.add(raw);
+        list.push(raw);
+      }
+    });
+    return list;
+  }
+
+  private handleImportJsonText(text: string): boolean {
+    const prevCurrent: Bean | null = this.currentBean();
+    const out: SyncOutcome = this.repo.importSharedJsonText(text, this.doc);
+    if (out.ok && out.doc !== null) {
+      this.doc = out.doc;
+      this.docRev = this.docRev + 1;
+      if (this.doc.theme && this.doc.theme !== this.themeName) {
+        this.themeName = this.doc.theme;
+        if (this.ctx !== null) {
+          syncSystemBarTheme(this.ctx, this.themeName);
+        }
+      }
+      this.nickInput = this.doc.nickname || '';
+      const keptIdx: number = prevCurrent !== null
+        ? this.doc.beans.findIndex((b: Bean): boolean => b.id === prevCurrent.id)
+        : -1;
+      if (keptIdx >= 0) {
+        this.beanIdx = keptIdx;
+      }
+      this.rebuildAnalytics();
+      this.scheduleSync();
+      if (out.message !== '') {
+        this.toast(out.message);
+      }
+      return true;
+    }
+    if (out.message !== '') {
+      this.toast(out.message);
+    }
+    return false;
+  }
+
+  private async handleExportSingleShot(shot: Shot): Promise<void> {
+    if (this.ctx === null) {
+      return;
+    }
+    const bean: Bean | null = this.analytics.beanMap.get(shot.beanId) || null;
+    const payload: SingleShotExportDoc = buildSingleShotExport(shot, bean, shot.machine, this.doc.profileAliases);
+    const datePart: string = iso(new Date(shot.createdAt));
+    const msg: string = await this.repo.exportSingleShot(this.ctx, payload, `cuizhi-shot-${datePart}.json`);
+    this.toast(msg);
+  }
+
+  private handleBatchImportMachineShots(imported: ParsedOliwareShot[]): void {
+    const curBean: Bean | null = this.currentBean();
+    const beanId: string = curBean !== null ? curBean.id : '';
+    const activeBatch: BeanBatch | null = curBean !== null ? activeBatchOf(curBean) : null;
+    const nowIso: string = new Date().toISOString();
+    const nowMs: number = Date.now();
+    const created: Shot[] = [];
+    imported.forEach((p: ParsedOliwareShot, i: number) => {
+      const zhName: string = dispProfileName(p.profileName, this.doc.profileAliases);
+      const s: Shot = {
+        id: uuid(),
+        createdAt: new Date(nowMs - i * 1000).toISOString(),
+        schema: this.doc.schema,
+        beanId: beanId,
+        batchId: activeBatch !== null ? activeBatch.id : undefined,
+        presetId: this.doc.presetId,
+        dose: curBean !== null && curBean.baseline.dose ? curBean.baseline.dose : '18',
+        grind: curBean !== null ? curBean.baseline.grind : '',
+        temp: p.tempC > 0 ? `${p.tempC}` : (curBean !== null ? curBean.baseline.temp : '93'),
+        yield: p.weightG > 0 ? p.weightG.toFixed(1) : '',
+        time: `${p.durationSec}`,
+        mode: inferModeFromProfile(p.profileName),
+        pressure: p.peakBar > 0 ? `${p.peakBar}` : '9',
+        curve: p.profileName || '',
+        pre: p.preinfSec > 0 ? `时间:${p.preinfSec}s` : '无',
+        ramp: '中',
+        rpm: '',
+        grindNote: '',
+        misc: '',
+        segs: [],
+        segKind: 'pressure',
+        opMode: '预设分段',
+        taste: [],
+        star: 0,
+        sensory: zeroSensory(),
+        defects: [],
+        note: `机内补录 #${p.number}（${zhName}）`,
+        tasters: [],
+        machine: { espresso: this.doc.machine.espresso, grinder: this.doc.machine.grinder },
+        beanAge: curBean !== null && curBean.roastDate ? ageOn(curBean.roastDate, nowIso) : 0,
+        screenProfile: p.profile,
+        machineShotFile: p.sourceFile,
+        updatedAt: nowMs
+      };
+      created.push(s);
+    });
+    this.doc.shots = [...created, ...this.doc.shots];
+    this.commitDoc(false, false, true);
+    this.toast(`已批量补录 ${created.length} 条机内萃取记录`);
+  }
+
+  private findCompareProfileFor(target: Shot): ScreenProfile | null {
+    const list: Shot[] = this.analytics.shotsByBean.get(target.beanId || '_none') || [];
+    const idx: number = list.findIndex((s: Shot): boolean => s.id === target.id);
+    if (idx >= 0) {
+      for (let i: number = idx + 1; i < list.length; i++) {
+        if (list[i].screenProfile !== undefined && (list[i].screenProfile as ScreenProfile).samples.length >= 2) {
+          return list[i].screenProfile as ScreenProfile;
+        }
+      }
+    }
+    const best: Shot | undefined = this.analytics.bestByBean.get(target.beanId || '_none');
+    if (best !== undefined && best.id !== target.id && best.screenProfile !== undefined &&
+      best.screenProfile.samples.length >= 2) {
+      return best.screenProfile;
+    }
+    return null;
+  }
+
+  private findCompareLabelFor(target: Shot): string {
+    const list: Shot[] = this.analytics.shotsByBean.get(target.beanId || '_none') || [];
+    const idx: number = list.findIndex((s: Shot): boolean => s.id === target.id);
+    if (idx >= 0) {
+      for (let i: number = idx + 1; i < list.length; i++) {
+        if (list[i].screenProfile !== undefined && (list[i].screenProfile as ScreenProfile).samples.length >= 2) {
+          return '上一杯';
+        }
+      }
+    }
+    return '最佳杯';
   }
 
   private async handleImportBackup(): Promise<void> {
@@ -704,6 +987,10 @@ struct Index {
       storeMedia: (u: string): string => this.repo.storeMediaRef(u),
       onSaveDraft: (draft: BeanDraft) => this.handleSaveBeanDraft(draft),
       onRefreshBaseline: (beanId: string, onUpdated: (b: Bean) => void) => this.handleRefreshBaseline(beanId, onUpdated),
+      onRepurchaseBean: (b: Bean) => {
+        this.beanFormOpen = false;
+        this.openRepurchaseSheet(b);
+      },
       onClose: () => { this.beanFormOpen = false; },
       onToast: (m: string) => this.toast(m)
     })
@@ -718,11 +1005,30 @@ struct Index {
       syncOk: this.syncMsg === '已同步',
       appVersionName: this.appVersionName,
       appVersionCode: this.appVersionCode,
+      profileAliases: this.doc.profileAliases || {},
+      knownProfiles: this.knownProfileNames(),
       syncUrl: $syncUrl,
       syncToken: $syncToken,
       autoSync: $autoSync,
       nickInput: $nickInput,
+      machineHost: $machineHost,
+      aiBaseUrl: $aiBaseUrl,
+      aiApiKey: $aiApiKey,
+      aiModel: $aiModel,
       onSelectTheme: (n: string) => this.handleSetTheme(n),
+      onSaveProfileAliases: (aliases: Record<string, string>) => {
+        this.doc.profileAliases = sanitizeProfileAliases(aliases);
+        this.commitDoc(false, false, false);
+        this.toast('方案中文名称映射表已保存');
+      },
+      onSaveMachineHost: () => {
+        const cleaned: string = this.machineHost.trim();
+        this.machineHost = cleaned;
+        this.repo.setSetting('oliwareHost', cleaned);
+        this.toast(cleaned !== '' ? '已保存咖啡机地址' : '已关闭咖啡机直连');
+      },
+      onDiscoverMachine: () => this.handleDiscoverMachine(),
+      onSaveAiConfig: () => { this.persistAiConfig(); },
       onToggleAutoSync: (on: boolean) => {
         this.autoSync = on;
         this.repo.setSetting('auto', on);
@@ -736,9 +1042,10 @@ struct Index {
       },
       onExportBackup: () => this.handleExportBackup(),
       onImportBackup: () => this.handleImportBackup(),
+      onBackupMachine: () => this.handleBackupMachine(),
       onSaveNickname: () => {
         this.doc.nickname = this.nickInput.trim().slice(0, 16);
-        this.commitDoc(false, false);
+        this.commitDoc(false, false, false);
         this.toast('昵称已保存');
       },
       onClose: () => { this.settingsOpen = false; }
@@ -754,13 +1061,14 @@ struct Index {
       TextInput({ text: this.calibVal, placeholder: '如 86' })
         .type(InputType.NUMBER_DECIMAL)
         .height(42).fontSize(15)
+        .fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field).borderRadius(9)
         .margin({ top: 12 })
         .onChange((v: string) => { this.calibVal = v; })
       Row({ space: 10 }) {
         Button('保存校准')
           .layoutWeight(1).height(42).fontSize(14)
-          .fontColor('#FFFFFF').backgroundColor(this.t().brand).borderRadius(10)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
           .onClick(() => this.handleSaveCalibration())
         Button('取消')
           .softBtn(this.t().soft, this.t().muted, this.t().line)
@@ -768,6 +1076,70 @@ struct Index {
           .onClick(() => {
             this.calibOpen = false;
             this.calibBeanId = '';
+          })
+      }
+      .width('100%').margin({ top: 14 })
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 18, bottom: 24 })
+    .alignItems(HorizontalAlign.Start)
+    .backgroundColor(this.t().card)
+  }
+
+  @Builder
+  repurchaseSheetBuilder() {
+    Column() {
+      Text(`登记复购新批次 · ${this.repurchaseBeanName}`)
+        .fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+      Text('在同一豆卡下新建购买批次：自动归档上一批、重置本包余量并切回「正在喝」，原有冲煮记录与基线均完整保留。')
+        .tinyText(this.t().muted).margin({ top: 6 })
+      Text('烘焙日期（YYYY-MM-DD）').tinyText(this.t().muted).margin({ top: 12 })
+      TextInput({ text: this.repurchaseDate, placeholder: '如 2026-12-24' })
+        .height(40).fontSize(14)
+        .fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .backgroundColor(this.t().field).borderRadius(9)
+        .margin({ top: 4 })
+        .onChange((v: string) => { this.repurchaseDate = v; })
+      Row({ space: 10 }) {
+        Column() {
+          Text('包装克重 (g)').tinyText(this.t().muted)
+          TextInput({ text: this.repurchasePackG, placeholder: '250' })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(40).fontSize(14)
+            .fontColor(this.t().ink).placeholderColor(this.t().faint)
+            .backgroundColor(this.t().field).borderRadius(9)
+            .margin({ top: 4 })
+            .onChange((v: string) => { this.repurchasePackG = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Column() {
+          Text('价格 (元)').tinyText(this.t().muted)
+          TextInput({ text: this.repurchasePackPrice, placeholder: '选填' })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(40).fontSize(14)
+            .fontColor(this.t().ink).placeholderColor(this.t().faint)
+            .backgroundColor(this.t().field).borderRadius(9)
+            .margin({ top: 4 })
+            .onChange((v: string) => { this.repurchasePackPrice = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').margin({ top: 10 })
+      Text('批次备注（选填）').tinyText(this.t().muted).margin({ top: 10 })
+      TextInput({ text: this.repurchaseNote, placeholder: '如 双十二活动 / 换了新产季' })
+        .height(40).fontSize(14)
+        .fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .backgroundColor(this.t().field).borderRadius(9)
+        .margin({ top: 4 })
+        .onChange((v: string) => { this.repurchaseNote = v; })
+      Row({ space: 10 }) {
+        Button('保存新批次')
+          .layoutWeight(1).height(42).fontSize(14)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
+          .onClick(() => this.handleSaveRepurchase())
+        Button('取消')
+          .softBtn(this.t().soft, this.t().muted, this.t().line)
+          .height(42).width(88)
+          .onClick(() => {
+            this.repurchaseOpen = false;
+            this.repurchaseBeanId = '';
           })
       }
       .width('100%').margin({ top: 14 })
@@ -839,8 +1211,8 @@ struct Index {
   @Builder
   railItem(idx: number, icon: string, label: string) {
     Column({ space: 3 }) {
-      Text(icon).fontSize(18).fontColor(this.tab === idx ? '#FFFFFF' : this.t().muted)
-      Text(label).fontSize(10.5).fontColor(this.tab === idx ? '#FFFFFF' : this.t().muted)
+      Text(icon).fontSize(18).fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
+      Text(label).fontSize(10.5).fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
     }
     .width(68).height(64).justifyContent(FlexAlign.Center).borderRadius(18)
     .backgroundColor(this.tab === idx ? this.t().brand : Color.Transparent)
@@ -897,6 +1269,9 @@ struct Index {
           schema: this.doc.schema,
           modes: this.doc.modes,
           customTags: this.doc.customTags,
+          machineHost: this.machineHost,
+          profileAliases: this.doc.profileAliases || {},
+          onOpenSettings: () => { this.settingsOpen = true; },
           getCurrentBean: (): Bean | null => this.currentBean(),
           getBeanShots: (beanId: string): Shot[] => this.analytics.shotsByBean.get(beanId) || [],
           getEditTarget: (): Shot | null => this.editTargetShot,
@@ -906,7 +1281,7 @@ struct Index {
           onOpenNewBean: () => this.openNewBeanSheet(),
           onChangeCmpBase: (base: string) => {
             this.doc.cmpBase = base;
-            this.commitDoc(false, true);
+            this.commitDoc(false, true, true);
           },
           onAddCustomTag: (w: string): boolean => {
             let exists: boolean = COMMON_TASTE.indexOf(w) >= 0;
@@ -920,14 +1295,14 @@ struct Index {
               return false;
             }
             this.doc.customTags = [...this.doc.customTags, w];
-            this.commitDoc(false, false);
+            this.commitDoc(false, false, false);
             this.toast(`已添加「${w}」，下次会自动出现`);
             return true;
           },
           onRememberTaster: (who: string) => {
             if (who !== '家人' && who !== '自己' && this.doc.tasterNames.indexOf(who) < 0) {
               this.doc.tasterNames = [...this.doc.tasterNames, who];
-              this.commitDoc(false, true);
+              this.commitDoc(false, true, false);
             }
           },
           onSaveShot: (shot: Shot, isNew: boolean) => this.handleSaveShot(shot, isNew),
@@ -969,6 +1344,7 @@ struct Index {
             this.calibVal = b.packLeft || '';
             this.calibOpen = true;
           },
+          onRepurchaseBean: (b: Bean) => this.openRepurchaseSheet(b),
           onDeleteBean: (b: Bean) => this.handleDeleteBean(b),
           onSelectPreset: (id: string) => {
             this.doc.presetId = id;
@@ -978,7 +1354,7 @@ struct Index {
           },
           onChangeMachine: (esp: string, grd: string) => {
             this.doc.machine = { espresso: esp, grinder: grd };
-            this.commitDoc(false, true);
+            this.commitDoc(false, true, false);
           },
           onAddMode: (m: string) => {
             if (this.doc.modes.indexOf(m) >= 0) {
@@ -986,7 +1362,7 @@ struct Index {
               return;
             }
             this.doc.modes = [...this.doc.modes, m];
-            this.commitDoc(false, false);
+            this.commitDoc(false, false, false);
           },
           onDeleteMode: (m: string) => {
             if (this.doc.modes.length <= 1) {
@@ -994,7 +1370,7 @@ struct Index {
               return;
             }
             this.doc.modes = this.doc.modes.filter((x: string): boolean => x !== m);
-            this.commitDoc(false, false);
+            this.commitDoc(false, false, false);
           }
         })
       } else if (this.tab === 2) {
@@ -1006,6 +1382,8 @@ struct Index {
           modes: this.doc.modes,
           cmpBase: this.doc.cmpBase,
           totalShotsCount: this.doc.shots.length,
+          machineHost: this.machineHost,
+          profileAliases: this.doc.profileAliases || {},
           getAllShots: (): Shot[] => this.doc.shots,
           getBeanName: (beanId: string): string => {
             const b: Bean | undefined = this.analytics.beanMap.get(beanId);
@@ -1019,13 +1397,17 @@ struct Index {
           },
           onChangeCmpBase: (base: string) => {
             this.doc.cmpBase = base;
-            this.commitDoc(false, true);
+            this.commitDoc(false, true, true);
           },
           onOpenDetail: (id: string) => { this.detailId = id; },
           onEditShot: (r: Shot) => this.handleEditShot(r),
           onSetBaseline: (r: Shot) => this.handleSetShotAsBaseline(r),
           onDeleteShot: (r: Shot) => this.handleDeleteShot(r),
-          onClearShots: () => this.handleClearShots()
+          onClearShots: () => this.handleClearShots(),
+          onBatchImportShots: (list: ParsedOliwareShot[]) => this.handleBatchImportMachineShots(list),
+          onImportJsonText: (text: string): boolean => this.handleImportJsonText(text),
+          onImportJsonFile: () => this.handleImportBackup(),
+          onToast: (m: string) => this.toast(m)
         })
       } else if (this.tab === 3) {
         BoardTab({
@@ -1039,6 +1421,11 @@ struct Index {
           sensoryAvg: this.analytics.sensoryAvg,
           sensoryCount: this.analytics.sensoryCount,
           topTastes: this.analytics.topTastes,
+          curveCount: this.analytics.curveCount,
+          stablePct: this.analytics.stablePct,
+          channelingCount: this.analytics.channelingCount,
+          avgFirstDripSec: this.analytics.avgFirstDripSec,
+          avgLiquidFlow: this.analytics.avgLiquidFlow,
           getBestShot: (beanId: string): Shot | undefined => this.analytics.bestByBean.get(beanId),
           getBeanShots: (beanId: string): Shot[] => this.analytics.shotsByBean.get(beanId) || [],
           onOpenDetail: (shotId: string) => { this.detailId = shotId; }
@@ -1120,6 +1507,19 @@ struct Index {
           }
         })
 
+      Column().width(0).height(0)
+        .bindSheet($$this.repurchaseOpen, this.repurchaseSheetBuilder(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.CENTER,
+          backgroundColor: this.t().card,
+          onDisappear: () => {
+            this.repurchaseOpen = false;
+            this.repurchaseBeanId = '';
+          }
+        })
+
       if (this.detailShot() !== null) {
         ShareCardOverlay({
           shot: this.detailShot() as Shot,
@@ -1130,8 +1530,34 @@ struct Index {
           themeName: this.themeName,
           isWide: this.isWide(),
           chartWidth: this.chartWidth(),
+          compareProfile: this.findCompareProfileFor(this.detailShot() as Shot),
+          compareLabel: this.findCompareLabelFor(this.detailShot() as Shot),
+          aiBaseUrl: this.aiBaseUrl,
+          aiApiKey: this.aiApiKey,
+          aiModel: this.aiModel,
+          profileAliases: this.doc.profileAliases || {},
+          onExportSingleShot: (s: Shot) => this.handleExportSingleShot(s),
+          getBeanObj: (): Bean | null => {
+            const ds: Shot | null = this.detailShot();
+            if (ds === null) return null;
+            return this.analytics.beanMap.get(ds.beanId) || null;
+          },
+          getSameBeanShots: (): Shot[] => {
+            const ds: Shot | null = this.detailShot();
+            if (ds === null) return [];
+            return this.analytics.shotsByBean.get(ds.beanId || '_none') || [];
+          },
           onClose: () => { this.detailId = ''; },
           onPreviewPhoto: (uri: string) => { this.previewPhotoUri = uri; },
+          onAppendNote: (shotId: string, extraText: string) => {
+            this.doc.shots = this.doc.shots.map((s: Shot): Shot => {
+              if (s.id !== shotId) return s;
+              s.note = s.note ? `${s.note}\n${extraText}` : extraText;
+              s.updatedAt = Date.now();
+              return s;
+            });
+            this.commitDoc(false, false, false);
+          },
           onProfileUpdated: (shotId: string, profile: ScreenProfile) => {
             this.doc.shots = this.doc.shots.map((s: Shot): Shot => {
               if (s.id !== shotId) {

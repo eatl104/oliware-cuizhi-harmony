@@ -16,6 +16,9 @@
         "name": "ohos.permission.INTERNET"
       },
       {
+        "name": "ohos.permission.VIBRATE"
+      },
+      {
         "name": "ohos.permission.ACCESS_BLUETOOTH",
         "reason": "$string:perm_bt_reason",
         "usedScene": {

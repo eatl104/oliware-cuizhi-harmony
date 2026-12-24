@@ -1,33 +1,31 @@
 /**
- * 萃取详情分享长图卡片组件：支持一键截图存系统相册、屏幕曲线重识别与原图全屏预览。
+ * 萃取详情分享长图卡片组件：
+ * - 支持一键截图存系统相册、单条分享 JSON/文字摘要复制与导出、屏幕曲线重识别与 AI 调参诊断；
+ * - 完整适配曜石金深色主题与浅色主题，显示翻译后的方案中文名。
  */
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { savePixelMapToAlbum, scanShotDataUri } from '../data/ImageUtil';
+import { AiAnalysisResult, requestAiBrewAnalysis } from '../data/AiClient';
 import { Bean, ScreenProfile, Sensory, Shot, Taster, Theme, themeOf } from '../model/Model';
 import {
-  ageOn, copyScreenProfile, derive, iso, preShort, segBrief, sensoryStr, shotRow, starStr
+  analyzeScreenProfile, buildAiBrewPrompt, buildShotShareText, buildSingleShotExport,
+  copyScreenProfile, CurveAnalytics, derive, iso, preShort, segBrief, sensoryStr,
+  shotBeanAge, shotProfileLabel, shotRow, SingleShotExportDoc, starStr
 } from '../model/Logic';
-import { ScreenProfileSection, ShotFlowSection } from './CurveCharts';
+import { ScreenProfileSection } from './CurveCharts';
 
 const TAG: string = 'CuizhiShareCard';
-
-@Extend(Text)
-function tinyText(muted: string) {
-  .fontSize(11.5)
-  .fontColor(muted)
-  .lineHeight(16)
-}
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
   .height(36)
-  .fontSize(13)
+  .fontSize(12.5)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(8)
+  .borderRadius(10)
   .border({ width: 1, color: line })
 }
 
@@ -46,26 +44,39 @@ export struct ShareCardOverlay {
   @Prop beanRoast: string = '—';
   @Prop beanRoastDate: string = '';
   @Prop nickname: string = '';
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop chartWidth: number = 300;
+  @Prop compareProfile: ScreenProfile | null = null;
+  @Prop compareLabel: string = '';
+  @Prop aiBaseUrl: string = '';
+  @Prop aiApiKey: string = '';
+  @Prop aiModel: string = '';
+  @Prop profileAliases: Record<string, string> = {};
 
+  getBeanObj: () => Bean | null = (): Bean | null => null;
+  getSameBeanShots: () => Shot[] = (): Shot[] => [];
   onClose: () => void = () => {};
   onPreviewPhoto: (photoUri: string) => void = () => {};
   onProfileUpdated: (shotId: string, profile: ScreenProfile) => void = () => {};
+  onAppendNote: (shotId: string, extraText: string) => void = () => {};
+  onExportSingleShot: (shot: Shot) => void = () => {};
   onToast: (msg: string) => void = () => {};
 
   @State scanBusy: boolean = false;
+  @State aiBusy: boolean = false;
+  @State aiResultText: string = '';
 
   private t(): Theme {
     return themeOf(this.themeName);
   }
 
+  private isDarkTheme(): boolean {
+    return this.themeName === 'obsidian' || this.themeName === 'dark';
+  }
+
   private beanAge(): number {
-    if (this.beanRoastDate === '') {
-      return this.shot.beanAge || 0;
-    }
-    return ageOn(this.beanRoastDate, this.shot.createdAt);
+    return shotBeanAge(this.getBeanObj(), this.shot);
   }
 
   private hasSensory(s: Sensory | null): boolean {
@@ -73,6 +84,59 @@ export struct ShareCardOverlay {
       return false;
     }
     return s.acidity + s.sweetness + s.body + s.aftertaste + s.bitterness > 0;
+  }
+
+  private profileTitle(): string {
+    return shotProfileLabel(this.shot, this.profileAliases);
+  }
+
+  private curveHighlightText(): string {
+    if (this.shot.screenProfile === undefined) {
+      return '—';
+    }
+    const cs: CurveAnalytics = analyzeScreenProfile(this.shot.screenProfile);
+    const drip: string = cs.firstDripSec >= 0 ? `${cs.firstDripSec.toFixed(1)}s` : '—';
+    return `${drip} · ${this.shot.screenProfile.pressureMax.toFixed(1)} bar`;
+  }
+
+  private curveFlowQualityText(): string {
+    if (this.shot.screenProfile === undefined) {
+      return '—';
+    }
+    const cs: CurveAnalytics = analyzeScreenProfile(this.shot.screenProfile);
+    const flowStr: string = cs.hasLiquidFlow ? `${cs.avgLiquidFlow.toFixed(1)} g/s` : `${this.shot.screenProfile.flowMax.toFixed(1)} ml/s`;
+    return cs.channelingMs >= 0 ? `${flowStr} · 疑似通道` : `${flowStr} · 稳定`;
+  }
+
+  private copyPlainText(text: string): boolean {
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      pasteboard.getSystemPasteboard().setDataSync(data);
+      return true;
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'copy text failed: %{public}s', JSON.stringify(e));
+      return false;
+    }
+  }
+
+  private handleCopyShareJson(): void {
+    const payload: SingleShotExportDoc = buildSingleShotExport(
+      this.shot, this.getBeanObj(), this.shot.machine, this.profileAliases
+    );
+    if (this.copyPlainText(JSON.stringify(payload))) {
+      this.onToast('已复制单条分享 JSON（可在网页版或另一台手机直接导入）');
+    } else {
+      this.onToast('复制到剪贴板失败');
+    }
+  }
+
+  private handleCopyShareText(): void {
+    const text: string = buildShotShareText(this.shot, this.getBeanObj(), this.profileAliases);
+    if (this.copyPlainText(text)) {
+      this.onToast('已复制文字摘要，可直接发微信/社群');
+    } else {
+      this.onToast('复制到剪贴板失败');
+    }
   }
 
   private async handleSaveAlbum(): Promise<void> {
@@ -115,6 +179,40 @@ export struct ShareCardOverlay {
     }
   }
 
+  private handleCopyForAi(): void {
+    const prompt: string = buildAiBrewPrompt(this.getBeanObj(), this.shot, this.getSameBeanShots());
+    if (this.copyPlainText(prompt)) {
+      this.onToast('已复制完整诊断提示词，去粘贴给 DeepSeek / 豆包 / Gemini 即可');
+    } else {
+      this.onToast('复制到剪贴板失败');
+    }
+  }
+
+  private async handleRunAiAnalysis(): Promise<void> {
+    if (this.aiBusy) {
+      return;
+    }
+    if (this.aiBaseUrl.trim() === '' || this.aiApiKey.trim() === '') {
+      const prompt: string = buildAiBrewPrompt(this.getBeanObj(), this.shot, this.getSameBeanShots());
+      if (this.copyPlainText(prompt)) {
+        this.onToast('未配 AI Key，已自动复制提示词到剪贴板（也可在设置填写 API 直出）');
+      } else {
+        this.onToast('请先在设置页填写 AI 接口地址与 API Key');
+      }
+      return;
+    }
+    this.aiBusy = true;
+    this.aiResultText = '';
+    const prompt: string = buildAiBrewPrompt(this.getBeanObj(), this.shot, this.getSameBeanShots());
+    const res: AiAnalysisResult = await requestAiBrewAnalysis(this.aiBaseUrl, this.aiApiKey, this.aiModel, prompt);
+    this.aiBusy = false;
+    if (!res.ok) {
+      this.onToast(res.error);
+      return;
+    }
+    this.aiResultText = res.text;
+  }
+
   @Builder
   cardKV(k: string, v: string) {
     Column() {
@@ -124,6 +222,7 @@ export struct ShareCardOverlay {
     .width('48.5%')
     .padding(9)
     .backgroundColor(this.t().soft)
+    .border({ width: 1, color: this.t().line })
     .borderRadius(8)
     .margin({ bottom: 7 })
     .alignItems(HorizontalAlign.Start)
@@ -133,41 +232,47 @@ export struct ShareCardOverlay {
   cardBody() {
     Column() {
       Column() {
-        Text('萃志').fontSize(11).fontColor('#E9C877').letterSpacing(1)
-        Text(this.beanName).fontSize(25).fontWeight(FontWeight.Bold).fontColor('#FFFFFF').margin({ top: 6 })
+        Text('萃志 · ESPRESSO LOG').fontSize(10.5).fontColor('#DBBB7D').letterSpacing(1.2)
+        Text(this.beanName !== '已删除豆子' ? this.beanName : (this.shot.machineShotFile || '未关联豆卡'))
+          .fontSize(24).fontWeight(FontWeight.Bold).fontColor('#F0EDE6').margin({ top: 6 })
         Text(`${iso(new Date(this.shot.createdAt))}  ·  ${this.beanRoast}  ·  养豆第 ${this.beanAge()} 天`)
-          .fontSize(11.5).fontColor('#B9C9DB').margin({ top: 5 })
+          .fontSize(11.5).fontColor(this.isDarkTheme() ? '#999995' : '#B9C9DB').margin({ top: 5 })
         Text(`机型 ${(this.shot.machine.espresso || '').split(' · ')[0]} + ${(this.shot.machine.grinder || '').split(' · ')[0]}`)
-          .fontSize(9.5).fontColor('#8FA6BF').margin({ top: 4 })
+          .fontSize(9.5).fontColor(this.isDarkTheme() ? '#6D6C68' : '#8FA6BF').margin({ top: 4 })
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding(16)
-      .backgroundColor('#1F3A5F')
+      .backgroundColor(this.isDarkTheme() ? '#0C0C0B' : '#1F3A5F')
+      .border({ width: this.isDarkTheme() ? 1 : 0, color: '#272726' })
+      .borderRadius(10)
 
       Column() {
         Row() {
-          Text('萃取设定 · ' + this.shot.mode).fontSize(11).fontColor(this.t().muted)
+          Text(`萃取设定 · ${this.shot.mode}${this.profileTitle() !== '' ? ` · ${this.profileTitle()}` : ''}`)
+            .fontSize(11).fontColor(this.t().muted)
         }
         .width('100%')
-        Text(segBrief(shotRow(this.shot)))
-          .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink).margin({ top: 3 })
+        Text(this.profileTitle() !== '' ? this.profileTitle() : segBrief(shotRow(this.shot)))
+          .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.t().ink).margin({ top: 3 })
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding(12)
       .backgroundColor(this.t().soft)
+      .border({ width: 1, color: this.t().line })
       .margin({ top: 10 })
       .borderRadius(10)
 
       Row() {
-        Text(starStr(this.shot.star)).fontSize(20).fontColor('#B8862F')
+        Text(starStr(this.shot.star)).fontSize(20).fontColor(this.isDarkTheme() ? '#DBBB7D' : '#B8862F')
         Blank()
         Text('总体满意度').fontSize(10.5).fontColor(this.t().muted)
       }
       .width('100%')
       .padding(10)
-      .backgroundColor('#FAF5EA')
+      .backgroundColor(this.isDarkTheme() ? '#1C1A15' : '#FAF5EA')
+      .border({ width: 1, color: this.isDarkTheme() ? '#3A3222' : '#EFE3C8' })
       .borderRadius(10)
       .margin({ top: 8 })
 
@@ -178,6 +283,10 @@ export struct ShareCardOverlay {
         this.cardKV('水温', `${this.shot.temp || '—'} ℃`)
         this.cardKV('预浸', preShort(this.shot.pre))
         this.cardKV('粉液比 / 流速', `${derive(this.shot.dose, this.shot.yield, this.shot.time).ratio} · ${derive(this.shot.dose, this.shot.yield, this.shot.time).flow}`)
+        if (this.shot.screenProfile !== undefined) {
+          this.cardKV('首滴 / 峰值压', this.curveHighlightText())
+          this.cardKV('液流 / 通道', this.curveFlowQualityText())
+        }
       }
       .width('100%')
       .margin({ top: 8 })
@@ -185,52 +294,27 @@ export struct ShareCardOverlay {
       if (this.shot.screenProfile !== undefined) {
         ScreenProfileSection({
           profile: this.shot.screenProfile,
+          shot: this.shot,
           themeName: this.themeName,
-          chartWidth: this.chartWidth
+          chartWidth: this.chartWidth,
+          compareProfile: this.compareProfile,
+          compareLabel: this.compareLabel
         })
-      }
-
-      ShotFlowSection({
-        samples: this.shot.flowSamples || [],
-        themeName: this.themeName
-      })
-
-      if (this.shot.photo) {
-        Column() {
-          Row() {
-            Text('咖啡机屏幕').fontSize(12).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-            Blank()
-            Text('原始记录 · 可放大').tinyText(this.t().faint)
-          }
-          .width('100%')
-          Image(this.shot.photo)
-            .width('100%').height(300)
-            .objectFit(ImageFit.Contain)
-            .backgroundColor(this.t().field)
-            .borderRadius(8)
-            .margin({ top: 7 })
-            .onClick(() => this.onPreviewPhoto(this.shot.photo || ''))
-          if (!this.shot.screenProfile) {
-            Text('尚未提取屏幕曲线，可点上方「从照片提取曲线」。').tinyText(this.t().faint).margin({ top: 5 })
-          }
-        }
-        .width('100%').padding(12).backgroundColor(this.t().soft)
-        .borderRadius(10).margin({ top: 8 })
       }
 
       if ((this.shot.taste || []).length > 0) {
         Text('风味').fontSize(12).fontWeight(FontWeight.Bold).fontColor(this.t().ink).margin({ top: 12 })
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.shot.taste, (w: string) => {
-            Text(w).fontSize(11.5).fontColor('#2E6B62')
-              .backgroundColor('#EEF4F1')
-              .border({ width: 1, color: '#BCD6CD' })
+            Text(w).fontSize(11.5).fontColor(this.isDarkTheme() ? '#8AD6BB' : '#2E6B62')
+              .backgroundColor(this.isDarkTheme() ? '#102218' : '#EEF4F1')
+              .border({ width: 1, color: this.isDarkTheme() ? '#235737' : '#BCD6CD' })
               .borderRadius(12)
               .padding({ left: 9, right: 9, top: 4, bottom: 4 })
               .margin({ right: 6, bottom: 6 })
           }, (w: string) => `sc-${w}`)
         }
-        .width('100%')
+        .width('100%').margin({ top: 5 })
       }
 
       if (this.hasSensory(this.shot.sensory) || (this.shot.defects || []).length > 0) {
@@ -268,6 +352,7 @@ export struct ShareCardOverlay {
     .width('100%')
     .padding(14)
     .backgroundColor(this.t().card)
+    .border({ width: 1, color: this.t().line })
     .borderRadius(14)
     .id('shareCard')
   }
@@ -288,6 +373,59 @@ export struct ShareCardOverlay {
 
       Scroll() {
         Column() {
+          // 单条记录分享栏（与网页版互通）
+          Row({ space: 6 }) {
+            Button('复制分享 JSON')
+              .softBtn(this.t().soft, this.t().brand, this.t().line)
+              .layoutWeight(1)
+              .onClick(() => this.handleCopyShareJson())
+            Button('复制文字')
+              .softBtn(this.t().soft, this.t().ink, this.t().line)
+              .layoutWeight(0.85)
+              .onClick(() => this.handleCopyShareText())
+            Button('导出 JSON')
+              .softBtn(this.t().soft, this.t().ink, this.t().line)
+              .layoutWeight(0.9)
+              .onClick(() => this.onExportSingleShot(this.shot))
+          }
+          .width('100%').margin({ bottom: 8 })
+
+          Row({ space: 8 }) {
+            Button('复制给 AI 诊断')
+              .softBtn(this.t().soft, this.t().ink, this.t().line)
+              .layoutWeight(1).height(36)
+              .onClick(() => this.handleCopyForAi())
+            Button(this.aiBusy ? 'AI 分析中…' : 'AI 调参分析')
+              .layoutWeight(1).height(36).fontSize(13).fontWeight(FontWeight.Medium)
+              .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
+              .enabled(!this.aiBusy)
+              .onClick(() => this.handleRunAiAnalysis())
+          }
+          .width('100%').margin({ bottom: 8 })
+
+          if (this.aiResultText !== '') {
+            Column({ space: 6 }) {
+              Row() {
+                Text('AI 调参诊断建议').fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
+                Blank()
+                Text('追加到备注')
+                  .fontSize(12).fontColor(this.t().ok).padding({ left: 8, right: 4 })
+                  .onClick(() => {
+                    this.onAppendNote(this.shot.id, `[AI建议] ${this.aiResultText}`);
+                    this.onToast('已追加到本杯备注');
+                  })
+                Text('收起')
+                  .fontSize(12).fontColor(this.t().faint).padding({ left: 6 })
+                  .onClick(() => { this.aiResultText = ''; })
+              }.width('100%')
+              Text(this.aiResultText)
+                .fontSize(12.5).fontColor(this.t().ink).lineHeight(19).width('100%')
+            }
+            .width('100%').padding(12).backgroundColor(this.t().card)
+            .border({ width: 1, color: this.t().brand }).borderRadius(12)
+            .margin({ bottom: 10 })
+          }
+
           if (this.shot.photo) {
             Button(this.scanBusy ? '正在识别屏幕曲线…' :
               (this.shot.screenProfile ? '重新识别屏幕曲线' : '从照片提取曲线'))

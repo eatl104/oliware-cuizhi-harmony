@@ -237,6 +237,114 @@ describe('Logic 合并、对比与 O(N) 预计算', () => {
     assert.ok(diffPrev.includes('研磨度 22→21'));
     assert.ok(diffPrev.includes('流速 2→2.2'), `实际 diff: ${diffPrev}`);
   });
+
+  it('analyzeScreenProfile 正确计算平滑液流、首滴时间、粉饼阻力与疑似通道效应', () => {
+    const samples = [];
+    // 0..4s 预浸（无液重）
+    for (let ms = 0; ms <= 4000; ms += 200) {
+      samples.push({ ms, pressure: 2.0, flow: 2.5, weight: 0, state: 1 });
+    }
+    // 4.2..14s 稳定出液：9 bar，液流 1.5 g/s -> R ≈ 9 / 2.25 = 4.0
+    let w = 0;
+    for (let ms = 4200; ms <= 14000; ms += 200) {
+      w += 0.3; // 1.5 g/s
+      samples.push({ ms, pressure: 9.0, flow: 1.5, weight: Math.round(w * 10) / 10, state: 2 });
+    }
+    // 14.2..20s 通道效应：压力仍在 9 bar，但液流突增到 3.5 g/s -> R 骤降到 ≈ 0.73 (< 62%)
+    for (let ms = 14200; ms <= 20000; ms += 200) {
+      w += 0.7; // 3.5 g/s
+      samples.push({ ms, pressure: 9.0, flow: 3.5, weight: Math.round(w * 10) / 10, state: 2 });
+    }
+    const profile = {
+      version: 2, duration: 20, preinfSec: 4, mode: '实时直采',
+      hasPressure: true, hasFlow: true, pressureMax: 9, flowMax: 3.5,
+      weightMax: w, status: 'ok', samples, extractedAt: '2026-12-24T00:00:00.000Z'
+    };
+    const res = Logic.analyzeScreenProfile(profile);
+    assert.equal(res.hasLiquidFlow, true);
+    assert.equal(res.hasResistance, true);
+    assert.ok(res.firstDripSec >= 4.0 && res.firstDripSec <= 5.0, `首滴时间异常: ${res.firstDripSec}`);
+    assert.ok(res.peakLiquidFlow >= 2.8 && res.peakLiquidFlow <= 4.0, `峰值液流异常: ${res.peakLiquidFlow}`);
+    assert.ok(res.channelingMs >= 14200 && res.channelingMs <= 18000, `应检测到通道效应: ${res.channelingMs}`);
+  });
+
+  it('parseOliwareShotBin 精确解析 Oliware v4 机内萃取 .bin 曲线', () => {
+    const channelLen = 10;
+    const traceCount = 4;
+    const buf = new Uint8Array(64 + channelLen + traceCount * 10);
+    const dv = new DataView(buf.buffer);
+    buf[0] = 4; // rec_v
+    dv.setUint16(2, 42, true); // shot number
+    dv.setUint32(8, 28000, true); // duration_ms
+    dv.setUint16(12, 5000, true); // preinf_ms
+    dv.setUint16(14, 200, true); // period_ms
+    dv.setUint16(16, channelLen, true);
+    dv.setInt16(18, 365, true); // weight_dg = 36.5g
+    buf[30] = 93; // temperature_c
+    dv.setUint16(32, traceCount, true);
+    const name = 'Classic';
+    for (let i = 0; i < name.length; i++) buf[40 + i] = name.charCodeAt(i);
+
+    const traceOff = 64 + channelLen;
+    const pts = [
+      [0, 200, 200, 150, 0],
+      [50, 300, 300, 120, 10],
+      [150, 900, 900, 210, 180],
+      [280, 880, 880, 190, 365]
+    ];
+    pts.forEach((p, idx) => {
+      const o = traceOff + idx * 10;
+      dv.setUint16(o, p[0], true);
+      dv.setUint16(o + 2, p[1], true);
+      dv.setUint16(o + 4, p[2], true);
+      dv.setUint16(o + 6, p[3], true);
+      dv.setUint16(o + 8, p[4], true);
+    });
+
+    const parsed = Logic.parseOliwareShotBin(buf);
+    assert.ok(parsed !== null);
+    assert.equal(parsed.number, 42);
+    assert.equal(parsed.profileName, 'Classic');
+    assert.equal(parsed.durationSec, 28);
+    assert.equal(parsed.preinfSec, 5);
+    assert.equal(parsed.weightG, 36.5);
+    assert.equal(parsed.tempC, 93);
+    assert.equal(parsed.peakBar, 9);
+    assert.equal(parsed.profile.samples.length, 4);
+    assert.equal(parsed.profile.samples[2].pressure, 9);
+    assert.equal(parsed.profile.samples[2].targetPressure, 9);
+    assert.equal(parsed.profile.targetTemp, 93);
+    assert.equal(parsed.profile.samples[2].flow, 2.1);
+    assert.equal(parsed.profile.samples[3].weight, 36.5);
+
+    const planBin = Logic.buildTargetPlan(parsed.profile, null);
+    assert.equal(planBin.source, 'bin');
+    assert.equal(planBin.targetTemp, 93);
+    assert.equal(planBin.pressurePoints.length, 4);
+    assert.ok(planBin.markers.some((m) => m.label === '主萃'), '应包含主萃阶段标记');
+
+    // 验证 AI 调参诊断 Prompt 完整包含豆子、曲线特征与历史对比
+    const bean = {
+      id: 'b1', name: '耶加雪菲日晒', roaster: '某烘焙商', country: '埃塞俄比亚',
+      process: '日晒', roast: '浅烘', roastDate: '2026-12-10',
+      baseline: Logic.copySnapshot(Model.DEFAULT_BASE), note: '花香明显',
+      packG: '200', packPrice: '98', packLeft: '', packLeftAt: '', img: '', updatedAt: 1
+    };
+    const shot = {
+      id: 's1', createdAt: '2026-12-24T08:00:00.000Z', schema: Model.SCHEMA, beanId: 'b1', presetId: 'kd360x',
+      dose: '18.0', grind: '21', temp: '93', yield: '36.5', time: '28', mode: '恒压', pressure: '9',
+      curve: '', pre: '时间:5s', ramp: '中', rpm: '', grindNote: '', misc: '', segs: [],
+      segKind: 'pressure', opMode: '预设分段', taste: ['柑橘', '茉莉'], star: 4,
+      sensory: { acidity: 4, sweetness: 4, body: 3, aftertaste: 4, bitterness: 1 },
+      defects: [], note: '尾段偏快', tasters: [], machine: { espresso: 'Oliware', grinder: 'DF64' },
+      beanAge: 14, screenProfile: parsed.profile, updatedAt: 2
+    };
+    const prompt = Logic.buildAiBrewPrompt(bean, shot, [shot]);
+    assert.ok(prompt.includes('耶加雪菲日晒'), '应包含豆名');
+    assert.ok(prompt.includes('埃塞俄比亚'), '应包含产地');
+    assert.ok(prompt.includes('峰值压力 9.0 bar'), '应包含曲线峰值压');
+    assert.ok(prompt.includes('柑橘 / 茉莉'), '应包含风味词');
+  });
 });
 
 describe('BrewSession 蓝牙秤称豆与萃取状态机 & BeanDraft', () => {
@@ -274,5 +382,194 @@ describe('BrewSession 蓝牙秤称豆与萃取状态机 & BeanDraft', () => {
     assert.equal(applied.draft.roast, '浅烘');
     assert.equal(applied.draft.soe, true);
     assert.deepEqual(applied.draft.flavor, ['花香', '柑橘']);
+  });
+});
+
+describe('Web 同步优化：曜石金默认主题、方案名称映射、安全限幅与单条分享', () => {
+  it('默认皮肤为曜石金 obsidian 且包含深色按键文字 onBrand', () => {
+    const doc = Model.newDoc();
+    assert.equal(doc.theme, 'obsidian');
+    assert.equal(Model.themeOf('').brand, '#dbbb7d');
+    assert.equal(Model.themeOf('obsidian').onBrand, '#171309');
+    assert.equal(Model.themeOf('classic').onBrand, '#ffffff');
+  });
+
+  it('dispProfileName 支持精确匹配、最长前缀匹配与自定义别名覆盖，并过滤危险键', () => {
+    const raw = JSON.parse('{"__proto__":{"polluted":1},"constructor":"bad","prototype":"bad","Classic":"自定义经典","MyProf":"我的方案"}');
+    const clean = Logic.sanitizeProfileAliases(raw);
+    assert.equal(Object.prototype.hasOwnProperty.call(clean, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(clean, 'constructor'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(clean, 'prototype'), false);
+    assert.equal(clean.Classic, '自定义经典');
+    assert.equal(clean.MyProf, '我的方案');
+
+    assert.equal(Logic.dispProfileName('Classic'), '经典意式');
+    assert.equal(Logic.dispProfileName('Classic · 93C'), '经典意式 · 93C');
+    assert.equal(Logic.dispProfileName('Classic · 93C', clean), '自定义经典 · 93C');
+    assert.equal(Logic.dispProfileName('MyProf', clean), '我的方案');
+    assert.equal(Logic.inferModeFromProfile('Flow'), '变流');
+    assert.equal(Logic.inferModeFromProfile('Lever'), '变压');
+    assert.equal(Logic.inferModeFromProfile('Classic'), '恒压');
+  });
+
+  it('normalizeDoc 对星级与五维打分做 0..5 限幅，防止超大数值或 NaN 异常', () => {
+    const dirty = {
+      theme: '',
+      profileAliases: JSON.parse('{"constructor":"x","Lever":"拉杆自定义"}'),
+      shots: [{
+        id: 's-bad',
+        createdAt: '2026-12-24T08:00:00.000Z',
+        star: 999999,
+        sensory: { acidity: -3, sweetness: 12, body: NaN, aftertaste: Infinity, bitterness: 3 }
+      }]
+    };
+    const norm = Logic.normalizeDoc(dirty);
+    assert.equal(norm.theme, 'obsidian');
+    assert.equal(norm.shots[0].star, 5);
+    assert.equal(norm.shots[0].sensory.acidity, 0);
+    assert.equal(norm.shots[0].sensory.sweetness, 5);
+    assert.equal(norm.shots[0].sensory.body, 0);
+    assert.equal(norm.shots[0].sensory.aftertaste, 0);
+    assert.equal(norm.shots[0].sensory.bitterness, 3);
+    assert.equal(norm.profileAliases.Lever, '拉杆自定义');
+    assert.equal(Object.prototype.hasOwnProperty.call(norm.profileAliases, 'constructor'), false);
+    assert.equal(Logic.starStr(999999), '★★★★★');
+    assert.equal(Logic.starStr(NaN), '☆☆☆☆☆');
+  });
+
+  it('buildSingleShotExport 与 buildShotShareText 生成与网页版互通的单条分享载荷', () => {
+    const shot = {
+      id: 's-share', createdAt: '2026-12-24T08:00:00.000Z', schema: Model.SCHEMA, beanId: 'b1', presetId: 'kd360x',
+      dose: '18.0', grind: '22', temp: '93', yield: '36.0', time: '28', mode: '变压', pressure: '9',
+      curve: 'Lever · 93C', pre: '时间:4s', ramp: '高', rpm: '', grindNote: '', misc: '', segs: [],
+      segKind: 'pressure', opMode: '预设分段', taste: ['柑橘', '蜂蜜'], star: 5,
+      sensory: Model.zeroSensory(), defects: [], note: '甜感突出', tasters: [],
+      machine: { espresso: 'Oliware', grinder: 'DF64' }, beanAge: 10, updatedAt: 1
+    };
+    const bean = {
+      id: 'b1', name: '花魁 8.0', roast: '中浅烘', roastDate: '2026-12-14',
+      baseline: Logic.copySnapshot(Model.DEFAULT_BASE), note: '', packG: '200', packPrice: '88',
+      packLeft: '', packLeftAt: '', img: '', updatedAt: 1
+    };
+    const exp = Logic.buildSingleShotExport(shot, bean, shot.machine, { 'Lever': '手拉杆' });
+    assert.equal(exp.kind, 'single-shot');
+    assert.equal(exp.shots[0].id, 's-share');
+    assert.equal(exp.beans[0].name, '花魁 8.0');
+    assert.equal(exp.profileAliases.Lever, '手拉杆');
+
+    const txt = Logic.buildShotShareText(shot, bean, { 'Lever': '手拉杆' });
+    assert.ok(txt.includes('花魁 8.0'));
+    assert.ok(txt.includes('手拉杆 · 93C'));
+    assert.ok(txt.includes('粉 18.0g → 液 36.0g'));
+  });
+});
+
+describe('代码审核修复与方案 2（单卡多批次复购）', () => {
+  it('copyScreenProfile 保留 targetFlow 字段', () => {
+    const sp = {
+      version: 2, duration: 28, mode: 'Flow', hasPressure: true, hasFlow: true,
+      pressureMax: 8.5, flowMax: 2.5, status: 'ok', extractedAt: '2026-12-24T08:00:00.000Z',
+      samples: [
+        { ms: 1000, pressure: 6.2, flow: 2.0, targetPressure: 6.5, targetFlow: 2.2 },
+        { ms: 2000, pressure: 8.5, flow: 2.4, targetPressure: 9.0, targetFlow: 2.5 }
+      ]
+    };
+    const copied = Logic.copyScreenProfile(sp);
+    assert.equal(copied.samples[0].targetPressure, 6.5);
+    assert.equal(copied.samples[0].targetFlow, 2.2);
+    assert.equal(copied.samples[1].targetFlow, 2.5);
+  });
+
+  it('mergeImportedPayload 在单条分享导入时不覆盖本地主题、昵称与设备', () => {
+    const local = Model.newDoc();
+    local.updatedAt = 1000;
+    local.theme = 'obsidian';
+    local.nickname = '本机咖啡师';
+    local.machine = { espresso: 'KD-360X · Oliware', grinder: 'DF64V3' };
+
+    const incoming = Model.newDoc();
+    incoming.updatedAt = 9999999999999; // 远大于本机
+    incoming.theme = 'classic';
+    incoming.nickname = '他人昵称';
+    incoming.machine = { espresso: '他人机器', grinder: '他人磨豆机' };
+    incoming.profileAliases = { 'CustomFlow': '自定义变流' };
+    incoming.shots = [{
+      id: 's-shared', createdAt: '2026-12-24T09:00:00.000Z', schema: Model.SCHEMA, beanId: '', presetId: 'kd360x',
+      dose: '18', grind: '20', temp: '93', yield: '36', time: '28', mode: '变流', pressure: '2.2',
+      curve: 'CustomFlow', pre: '无', ramp: '中', rpm: '', grindNote: '', misc: '', segs: [],
+      segKind: 'flow', opMode: '预设分段', taste: ['花香'], star: 5, sensory: Model.zeroSensory(),
+      defects: [], note: '', tasters: [], machine: { espresso: '他人机器', grinder: '他人磨豆机' },
+      beanAge: 7, updatedAt: 9999999999999
+    }];
+
+    const merged = Logic.mergeImportedPayload(local, incoming, true);
+    assert.equal(merged.theme, 'obsidian', '单条分享不应覆盖本机皮肤');
+    assert.equal(merged.nickname, '本机咖啡师', '单条分享不应覆盖本机昵称');
+    assert.equal(merged.machine.espresso, 'KD-360X · Oliware', '单条分享不应覆盖本机设备');
+    assert.equal(merged.profileAliases.CustomFlow, '自定义变流', '应合并分享携带的方案别名');
+    assert.equal(merged.shots.length, 1);
+    assert.equal(merged.shots[0].id, 's-shared');
+  });
+
+  it('单卡多批次：复购新批自动归档旧批、隔离本包余量、保留历史养豆天数与基线', () => {
+    const bean = {
+      id: 'b-multi', name: '花魁 8.0', roast: '中浅烘', roastDate: '2026-11-01',
+      baseline: Logic.copySnapshot(Model.DEFAULT_BASE), note: '', packG: '250', packPrice: '98',
+      packLeft: '', packLeftAt: '', img: '', lifeStatus: '已喝完', updatedAt: 1000
+    };
+    const oldShot = {
+      id: 's-old-batch', createdAt: '2026-11-11T08:00:00.000Z', schema: Model.SCHEMA, beanId: 'b-multi', presetId: 'kd360x',
+      dose: '20', grind: '21', temp: '93', yield: '40', time: '28', mode: '恒压', pressure: '9',
+      curve: '', pre: '无', ramp: '中', rpm: '', grindNote: '', misc: '', segs: [],
+      segKind: 'pressure', opMode: '预设分段', taste: [], star: 4, sensory: Model.zeroSensory(),
+      defects: [], note: '', tasters: [], machine: { espresso: 'Oliware', grinder: 'DF64' },
+      beanAge: 10, updatedAt: 1001
+    };
+
+    // 登记复购第 2 批
+    const updated = Logic.addBeanBatch(bean, '2026-12-20', '200', '88', '双十二复购', '2026-12-21T00:00:00.000Z');
+    assert.equal(Logic.batchCountOf(updated), 2);
+    assert.equal(updated.lifeStatus, '正在喝', '复购后应自动切回正在喝');
+    assert.equal(updated.roastDate, '2026-12-20', '顶层字段应镜像当前批次烘焙日');
+    assert.equal(updated.packG, '200', '顶层字段应镜像当前批次包装克重');
+    assert.equal(updated.packPrice, '88');
+    assert.ok(updated.batches[0].finishedAt, '第 1 批应自动标记归档时间');
+    assert.ok(!updated.batches[1].finishedAt, '第 2 批应为当前活跃批次');
+
+    const active = Logic.activeBatchOf(updated);
+    assert.equal(active.id, updated.batches[1].id);
+
+    // 第 2 批喝掉 18g
+    const newShot = {
+      ...oldShot,
+      id: 's-new-batch',
+      batchId: active.id,
+      createdAt: '2026-12-24T08:00:00.000Z',
+      dose: '18',
+      beanAge: 4,
+      updatedAt: 2000
+    };
+
+    // beanUsage 仅扣除第 2 批的 18g（200 - 18 = 182g），不扣第 1 批的 20g
+    const u = Logic.beanUsage(updated, [newShot, oldShot]);
+    assert.equal(u.used, 18);
+    assert.equal(u.left, 182);
+
+    // 历史杯养豆天数保持 10 天，新批次杯为 4 天
+    assert.equal(Logic.shotBeanAge(updated, oldShot), 10);
+    assert.equal(Logic.shotBeanAge(updated, newShot), 4);
+
+    // 校准当前批次余量并同步到 batches
+    updated.packLeft = '150';
+    updated.packLeftAt = '2026-12-24T09:00:00.000Z';
+    Logic.syncActiveBatchFromBean(updated);
+    assert.equal(updated.batches[1].packLeft, '150');
+    assert.equal(updated.batches[0].packLeft, '');
+
+    // 编辑豆卡表单不应丢失 batches 列表
+    const draft = DraftMod.editBeanDraft(updated);
+    const savedFromDraft = DraftMod.buildBeanFromDraft(draft, updated, null);
+    assert.equal(Logic.batchCountOf(savedFromDraft), 2);
+    assert.equal(savedFromDraft.batches[1].packLeft, '150');
   });
 });

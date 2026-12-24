@@ -28,7 +28,7 @@ function tinyText(muted: string) {
 @Component
 export struct BoardTab {
   @Prop rev: number = 0;
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop beans: Bean[] = [];
   @Prop shotsCount: number = 0;
@@ -37,6 +37,11 @@ export struct BoardTab {
   @Prop sensoryAvg: Sensory = zeroSensory();
   @Prop sensoryCount: number = 0;
   @Prop topTastes: TasteCount[] = [];
+  @Prop curveCount: number = 0;
+  @Prop stablePct: number = 0;
+  @Prop channelingCount: number = 0;
+  @Prop avgFirstDripSec: number = 0;
+  @Prop avgLiquidFlow: number = 0;
 
   getBestShot: (beanId: string) => Shot | undefined = (): Shot | undefined => undefined;
   getBeanShots: (beanId: string) => Shot[] = (): Shot[] => [];
@@ -120,6 +125,30 @@ export struct BoardTab {
             Text(this.totalStatsText).tinyText(this.t().muted).margin({ top: 8 })
           }
           .cardBox(this.t().card, this.t().line)
+
+          if (this.curveCount > 0) {
+            Column() {
+              this.cardTitle('萃取稳定性（曲线分析）', `基于 ${this.curveCount} 杯曲线`)
+              Row() {
+                this.statBox('稳定萃取率', `${this.stablePct}%`)
+                this.statBox('平均首滴', this.avgFirstDripSec > 0 ? `${this.avgFirstDripSec.toFixed(1)}s` : '—')
+                this.statBox('平均液流', this.avgLiquidFlow > 0 ? `${this.avgLiquidFlow.toFixed(1)} g/s` : '—')
+              }
+              .width('100%')
+              Row() {
+                Row()
+                  .width(`${Math.max(4, Math.min(100, this.stablePct))}%`)
+                  .height(8).backgroundColor(this.stablePct >= 80 ? this.t().ok : this.t().warn).borderRadius(4)
+              }
+              .width('100%').height(8).backgroundColor(this.t().chip).borderRadius(4).margin({ top: 10 })
+              Text(this.channelingCount > 0
+                ? `共检测到 ${this.channelingCount} 杯疑似通道效应，可回看阻力曲线复盘布粉/压粉。`
+                : '全部已录制曲线均未检出明显通道效应，出液表现稳定。')
+                .tinyText(this.channelingCount > 0 ? this.t().warn : this.t().ok)
+                .margin({ top: 6 })
+            }
+            .cardBox(this.t().card, this.t().line)
+          }
 
           Column() {
             this.cardTitle('各豆最佳参数', '取满意度最高的一杯')

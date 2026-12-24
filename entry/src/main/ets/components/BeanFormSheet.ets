@@ -11,9 +11,9 @@ import {
   previewBeanFromDraft, ScanApplyOutcome
 } from '../model/BeanDraft';
 import {
-  Bean, BEAN_COLOR_NAMES, BEAN_COLORS, CARD_STYLES, COMMON_TASTE, DEFAULT_BASE, Theme, themeOf
+  Bean, BeanBatch, BEAN_COLOR_NAMES, BEAN_COLORS, CARD_STYLES, COMMON_TASTE, DEFAULT_BASE, Theme, themeOf
 } from '../model/Model';
-import { copySnapshot, daysSince, iso, starStr, todayIso } from '../model/Logic';
+import { copySnapshot, daysSince, iso, normalizeBatches, starStr, todayIso } from '../model/Logic';
 
 const TAG: string = 'CuizhiBeanForm';
 const FIVE: number[] = [1, 2, 3, 4, 5];
@@ -50,7 +50,7 @@ function softBtn(bg: string, ink: string, line: string) {
 export struct BeanFormSheet {
   @Prop @Watch('onInitChanged') initRev: number = 0;
   @Prop initialDraft: BeanDraft = newBeanDraft(false);
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop allBeans: Bean[] = [];
   @Prop modes: string[] = [];
@@ -59,6 +59,7 @@ export struct BeanFormSheet {
   getCurrentBean: () => Bean | null = (): Bean | null => null;
   storeMedia: (dataUri: string) => string = (u: string): string => u;
   onSaveDraft: (draft: BeanDraft) => void = () => {};
+  onRepurchaseBean: (b: Bean) => void = () => {};
   onRefreshBaseline: (beanId: string, onUpdated: (b: Bean) => void) => void = () => {};
   onClose: () => void = () => {};
   onToast: (msg: string) => void = () => {};
@@ -101,6 +102,30 @@ export struct BeanFormSheet {
 
   private isEdit(): boolean {
     return this.draft.editId !== '';
+  }
+
+  private existingBean(): Bean | undefined {
+    return this.isEdit() ? this.allBeans.find((b: Bean): boolean => b.id === this.draft.editId) : undefined;
+  }
+
+  private existingBatches(): BeanBatch[] {
+    const b: Bean | undefined = this.existingBean();
+    if (b === undefined) {
+      return [];
+    }
+    const list: BeanBatch[] | undefined = normalizeBatches(b.batches);
+    if (list !== undefined && list.length > 0) {
+      return list.slice().reverse();
+    }
+    return [{
+      id: 'cur',
+      roastDate: b.roastDate || '',
+      packG: b.packG || '',
+      packPrice: b.packPrice || '',
+      packLeft: b.packLeft || '',
+      packLeftAt: b.packLeftAt || '',
+      openedAt: b.roastDate || ''
+    }];
   }
 
   private refreshPreview(): void {
@@ -260,7 +285,7 @@ export struct BeanFormSheet {
       }))
         .selected(Math.max(0, draftOptions(key, this.modes).indexOf(draftGetField(this.draft, key))))
         .value(draftGetField(this.draft, key) !== '' ? draftGetField(this.draft, key) : '未选择')
-        .font({ size: 14 })
+        .font({ size: 14 }).fontColor(this.t().ink)
         .height(44).layoutWeight(1)
         .backgroundColor(this.t().field)
         .borderRadius(9)
@@ -547,6 +572,50 @@ export struct BeanFormSheet {
       .width('100%').height(58).padding({ left: 14, right: 14 })
     }
     .formBlock(this.t().card, this.t().line)
+
+    if (this.isEdit()) {
+      this.sectionHead(`复购批次（共 ${this.existingBatches().length} 批）`)
+      Column({ space: 8 }) {
+        ForEach(this.existingBatches(), (bt: BeanBatch, idx: number) => {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Row({ space: 6 }) {
+                Text(`第 ${this.existingBatches().length - idx} 批`)
+                  .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                Text(idx === 0 && (!bt.finishedAt || bt.finishedAt === '') ? '当前在用' : (bt.finishedAt ? `已喝完 ${bt.finishedAt}` : '历史批次'))
+                  .fontSize(10.5)
+                  .fontColor(idx === 0 && (!bt.finishedAt || bt.finishedAt === '') ? this.t().brand : this.t().faint)
+                  .backgroundColor(idx === 0 && (!bt.finishedAt || bt.finishedAt === '') ? this.t().soft : this.t().field)
+                  .borderRadius(8).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              }
+              Text(`烘焙 ${bt.roastDate || '未填'}${bt.packG ? ` · ${bt.packG}g` : ''}${bt.packPrice ? ` · ¥${bt.packPrice}` : ''}`)
+                .tinyText(this.t().muted)
+              if (bt.note && bt.note !== '') {
+                Text(bt.note).tinyText(this.t().faint)
+              }
+            }
+            .layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }
+          .width('100%').padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .backgroundColor(this.t().field).borderRadius(10)
+          .border({ width: 1, color: this.t().line })
+        }, (bt: BeanBatch, idx: number) => `${bt.id}-${idx}`)
+
+        Button('＋ 登记复购新批次')
+          .softBtn(this.t().soft, this.t().brand, this.t().line)
+          .width('100%').height(42).fontSize(13)
+          .onClick(() => {
+            const cur: Bean | undefined = this.existingBean();
+            if (cur !== undefined) {
+              this.onRepurchaseBean(cur);
+            }
+          })
+      }
+      .width('100%').padding(12)
+      .backgroundColor(this.t().card).borderRadius(14)
+      .border({ width: 1, color: this.t().line })
+      .margin({ bottom: 12 })
+    }
   }
 
   @Builder
@@ -723,7 +792,7 @@ export struct BeanFormSheet {
             ForEach(COMMON_TASTE, (w: string) => {
               Text(w)
                 .fontSize(12.5)
-                .fontColor(this.draft.flavor.indexOf(w) >= 0 ? '#FFFFFF' : this.t().ink)
+                .fontColor(this.draft.flavor.indexOf(w) >= 0 ? this.t().onBrand : this.t().ink)
                 .backgroundColor(this.draft.flavor.indexOf(w) >= 0 ? this.t().brand : this.t().chip)
                 .borderRadius(12).height(40).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
                 .margin({ right: 8, bottom: 8 })
@@ -852,7 +921,7 @@ export struct BeanFormSheet {
       Column() {
         Button('保存咖啡豆')
           .width(this.isWide ? 420 : '100%').height(46).fontSize(14.5).fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF').backgroundColor(this.t().brand).borderRadius(12)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(12)
           .enabled(this.canSave())
           .opacity(this.canSave() ? 1 : 0.42)
           .onClick(() => this.onSaveDraft(this.draft))

@@ -1,19 +1,24 @@
 /**
- * 「记录」Tab 组件：采用 List + ListItemGroup + LazyForEach 懒加载渲染时间线，
- * 配合预计算的 O(1) 差异文本与豆名索引，彻底解决长记录列表一次性挂载上万节点与 O(N^2) 对比卡顿。
+ * 「记录」Tab 组件（对齐网页版曜石金风格）：
+ * - 顶部圆角胶囊工具条（同步 / 导入 / 筛选 / 清空）；
+ * - 机内 .bin 批量同步面板与单条/整包 JSON 粘贴/文件导入面板；
+ * - 紧凑卡片布局：左侧状态色条 + 豆名/文件名、右侧冰蓝液重与金色星级、方案中文名与通道徽标、4 列指标条、单行胶囊操作栏。
  */
 import { Bean, LogFilter, Sensory, Shot, Taster, Theme, themeOf } from '../model/Model';
-import { derive, filteredShots, iso, sensoryStr, starStr } from '../model/Logic';
+import {
+  analyzeScreenProfile, CurveAnalytics, derive, filteredShots, pad2,
+  ParsedOliwareShot, sensoryStr, shotProfileLabel, starStr
+} from '../model/Logic';
 import { ShotDataSource } from '../model/ShotDataSource';
-import { flowSpanOf, ShotFlowBars } from './CurveCharts';
+import { fetchOliwareShotList, fetchOliwareShotProfile, OliwareShotFile } from '../data/OliwareClient';
 
 @Extend(Column)
 function cardBox(bg: string, line: string) {
   .width('100%')
   .alignItems(HorizontalAlign.Start)
-  .padding(13)
+  .padding(14)
   .backgroundColor(bg)
-  .borderRadius(12)
+  .borderRadius(14)
   .border({ width: 1, color: line })
   .margin({ bottom: 10 })
 }
@@ -26,27 +31,30 @@ function tinyText(muted: string) {
 }
 
 @Extend(Button)
-function softBtn(bg: string, ink: string, line: string) {
-  .height(36)
-  .fontSize(13)
+function pillBtn(bg: string, ink: string, line: string) {
+  .height(32)
+  .fontSize(12)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(8)
+  .borderRadius(16)
   .border({ width: 1, color: line })
+  .padding({ left: 11, right: 11 })
 }
 
 @Component
 export struct LogTab {
   @Prop @Watch('reloadShots') rev: number = 0;
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop beans: Bean[] = [];
   @Prop modes: string[] = [];
   @Prop cmpBase: string = 'prev';
   @Prop totalShotsCount: number = 0;
+  @Prop machineHost: string = '';
+  @Prop profileAliases: Record<string, string> = {};
 
   getAllShots: () => Shot[] = (): Shot[] => [];
-  getBeanName: (beanId: string) => string = (): string => '已删除豆子';
+  getBeanName: (beanId: string) => string = (): string => '未关联豆卡';
   getShotDiff: (r: Shot) => string = (): string => '';
   onChangeCmpBase: (base: string) => void = () => {};
   onOpenDetail: (id: string) => void = () => {};
@@ -54,6 +62,10 @@ export struct LogTab {
   onSetBaseline: (r: Shot) => void = () => {};
   onDeleteShot: (r: Shot) => void = () => {};
   onClearShots: () => void = () => {};
+  onBatchImportShots: (list: ParsedOliwareShot[]) => void = () => {};
+  onImportJsonText: (text: string) => boolean = (): boolean => false;
+  onImportJsonFile: () => void = () => {};
+  onToast: (msg: string) => void = () => {};
 
   @State fBean: string = 'all';
   @State fStar: number = 0;
@@ -65,9 +77,16 @@ export struct LogTab {
   @State visibleCount: number = 0;
   @State clearArmed: boolean = false;
   @State filterOpen: boolean = false;
+  @State syncPanelOpen: boolean = false;
+  @State importPanelOpen: boolean = false;
+  @State importJsonInput: string = '';
+  @State syncLoading: boolean = false;
+  @State machineShotFiles: OliwareShotFile[] = [];
+  @State selectedFiles: string[] = [];
 
   private shotSource: ShotDataSource = new ShotDataSource();
   private clearTimerId: number = -1;
+  private searchTimer: number = -1;
 
   aboutToAppear(): void {
     this.reloadShots();
@@ -78,10 +97,18 @@ export struct LogTab {
       clearTimeout(this.clearTimerId);
       this.clearTimerId = -1;
     }
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = -1;
+    }
   }
 
   private t(): Theme {
     return themeOf(this.themeName);
+  }
+
+  private isDarkTheme(): boolean {
+    return this.themeName === 'obsidian' || this.themeName === 'dark';
   }
 
   private currentFilter(): LogFilter {
@@ -97,12 +124,31 @@ export struct LogTab {
   }
 
   private reloadShots(): void {
-    const list: Shot[] = filteredShots(this.getAllShots(), this.currentFilter());
+    // 直接刷新（筛选控件/rev 变化）时取消待执行的搜索防抖，避免同一轮过滤跑两次
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = -1;
+    }
+    const list: Shot[] = filteredShots(this.getAllShots(), this.currentFilter(), this.profileAliases);
     this.visibleCount = list.length;
     this.shotSource.reload(list);
   }
 
+  private scheduleSearch(): void {
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+    }
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = -1;
+      this.reloadShots();
+    }, 200);
+  }
+
   private resetFilter(): void {
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = -1;
+    }
     this.fBean = 'all';
     this.fStar = 0;
     this.fModeF = 'all';
@@ -143,7 +189,7 @@ export struct LogTab {
     this.beans.forEach((b: Bean) => {
       list.push({ value: b.name });
     });
-    list.push({ value: '已删除豆子' });
+    list.push({ value: '未关联/已删除' });
     return list;
   }
 
@@ -193,62 +239,317 @@ export struct LogTab {
     return s.acidity + s.sweetness + s.body + s.aftertaste + s.bitterness > 0;
   }
 
+  private fmtShotTime(createdAt: string): string {
+    const d: Date = new Date(createdAt);
+    if (isNaN(d.getTime())) {
+      return '';
+    }
+    return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  private shotTitle(r: Shot): string {
+    const bName: string = this.getBeanName(r.beanId);
+    if (r.beanId !== '' && bName !== '已删除豆子' && bName !== '未关联豆卡') {
+      return bName;
+    }
+    if (r.machineShotFile && r.machineShotFile.trim() !== '') {
+      return r.machineShotFile.trim();
+    }
+    return bName;
+  }
+
+  private shotSubLine(r: Shot): string {
+    const parts: string[] = [];
+    const dt: string = this.fmtShotTime(r.createdAt);
+    if (dt !== '') {
+      parts.push(dt);
+    }
+    const prof: string = shotProfileLabel(r, this.profileAliases);
+    if (prof !== '') {
+      parts.push(prof);
+    }
+    if (r.mode) {
+      parts.push(r.mode);
+    }
+    if (r.grind) {
+      parts.push(`磨 ${r.grind}`);
+    }
+    if (r.temp) {
+      parts.push(`${r.temp}℃`);
+    }
+    return parts.join(' · ');
+  }
+
+  private shotHasChanneling(r: Shot): boolean {
+    if (r.screenProfile === undefined || r.screenProfile.samples.length < 2) {
+      return false;
+    }
+    const cs: CurveAnalytics = analyzeScreenProfile(r.screenProfile);
+    return cs.channelingMs >= 0;
+  }
+
+  private async toggleMachineSyncPanel(): Promise<void> {
+    if (this.syncPanelOpen) {
+      this.syncPanelOpen = false;
+      this.selectedFiles = [];
+      return;
+    }
+    this.importPanelOpen = false;
+    this.syncLoading = true;
+    const files: OliwareShotFile[] = await fetchOliwareShotList(this.machineHost);
+    this.syncLoading = false;
+    if (files.length === 0) {
+      this.onToast('未获取到机内历史记录（请确认咖啡机在线且待机）');
+      return;
+    }
+    this.machineShotFiles = files.slice(0, 20);
+    this.selectedFiles = [];
+    this.syncPanelOpen = true;
+  }
+
+  private isFileImported(fname: string): boolean {
+    const all: Shot[] = this.getAllShots();
+    for (let i: number = 0; i < all.length; i++) {
+      if (all[i].machineShotFile === fname) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private unimportedCount(): number {
+    let n: number = 0;
+    this.machineShotFiles.forEach((item: OliwareShotFile) => {
+      if (!this.isFileImported(item.f)) {
+        n++;
+      }
+    });
+    return n;
+  }
+
+  private toggleFileSelect(fname: string): void {
+    if (this.isFileImported(fname)) {
+      this.onToast(`${fname} 已补录过，自动跳过重复`);
+      return;
+    }
+    const idx: number = this.selectedFiles.indexOf(fname);
+    if (idx >= 0) {
+      this.selectedFiles = this.selectedFiles.filter((x: string): boolean => x !== fname);
+    } else {
+      this.selectedFiles = [...this.selectedFiles, fname];
+    }
+  }
+
+  private selectAllUnimported(): void {
+    const next: string[] = [];
+    this.machineShotFiles.forEach((item: OliwareShotFile) => {
+      if (!this.isFileImported(item.f)) {
+        next.push(item.f);
+      }
+    });
+    this.selectedFiles = next;
+    if (next.length === 0) {
+      this.onToast('当前列出的机内记录已全部补录过');
+    }
+  }
+
+  private async handleConfirmBatchImport(): Promise<void> {
+    if (this.selectedFiles.length === 0 || this.syncLoading) {
+      return;
+    }
+    this.syncLoading = true;
+    const imported: ParsedOliwareShot[] = [];
+    for (let i: number = 0; i < this.selectedFiles.length; i++) {
+      const parsed: ParsedOliwareShot | null = await fetchOliwareShotProfile(this.machineHost, this.selectedFiles[i]);
+      if (parsed !== null) {
+        imported.push(parsed);
+      }
+    }
+    this.syncLoading = false;
+    if (imported.length === 0) {
+      this.onToast('未能解析所选记录（请确认咖啡机处于待机态）');
+      return;
+    }
+    this.syncPanelOpen = false;
+    this.selectedFiles = [];
+    this.onBatchImportShots(imported);
+  }
+
   @Builder
   chipBtn(label: string, on: boolean, cb: () => void) {
     Text(label)
-      .fontSize(12.5)
-      .fontColor(on ? '#FFFFFF' : this.t().ink)
+      .fontSize(12)
+      .fontColor(on ? this.t().onBrand : this.t().ink)
       .backgroundColor(on ? this.t().brand : this.t().chip)
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      .border({ width: 1, color: on ? this.t().brand : this.t().line })
+      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
       .borderRadius(14)
       .margin({ right: 6, bottom: 6 })
       .onClick(() => cb())
   }
 
   @Builder
+  metricCell(label: string, val: string, color: string) {
+    Column({ space: 2 }) {
+      Text(label).fontSize(10).fontColor(this.t().faint)
+      Text(val).fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(color).maxLines(1)
+    }
+    .layoutWeight(1)
+    .padding({ top: 7, bottom: 7, left: 6, right: 6 })
+    .backgroundColor(this.t().field)
+    .border({ width: 1, color: this.t().line })
+    .borderRadius(9)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
   filterHeader() {
     Column() {
+      // 顶部标题与胶囊操作栏（对齐网页版）
+      Row({ space: 6 }) {
+        Column() {
+          Text('萃取记录').fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text(`共 ${this.totalShotsCount} 条${this.visibleCount !== this.totalShotsCount ? ` · 筛出 ${this.visibleCount} 条` : ''}`)
+            .tinyText(this.t().faint).margin({ top: 1 })
+        }
+        .alignItems(HorizontalAlign.Start).layoutWeight(1)
+
+        if (this.machineHost.trim() !== '') {
+          Button(this.syncLoading ? '同步中' : (this.syncPanelOpen ? '收起' : '同步'))
+            .pillBtn(this.syncPanelOpen ? this.t().brand : this.t().soft,
+              this.syncPanelOpen ? this.t().onBrand : this.t().ink, this.t().line)
+            .enabled(!this.syncLoading)
+            .onClick(() => this.toggleMachineSyncPanel())
+        }
+
+        Button('导入')
+          .pillBtn(this.importPanelOpen ? this.t().brand : this.t().soft,
+            this.importPanelOpen ? this.t().onBrand : this.t().ink, this.t().line)
+          .onClick(() => {
+            this.importPanelOpen = !this.importPanelOpen;
+            if (this.importPanelOpen) {
+              this.syncPanelOpen = false;
+            }
+          })
+
+        Button(this.activeFilterCount() > 0 ? `筛选(${this.activeFilterCount()})` : '筛选')
+          .pillBtn(this.activeFilterCount() > 0 || this.filterOpen ? this.t().okbg : this.t().soft,
+            this.activeFilterCount() > 0 ? this.t().ok : this.t().muted, this.t().line)
+          .onClick(() => {
+            this.filterOpen = !this.filterOpen;
+          })
+
+        Button(this.clearArmed ? '确认清空' : '清空')
+          .pillBtn(this.clearArmed ? this.t().warnbg : (this.isDarkTheme() ? '#281515' : this.t().soft),
+            this.t().danger, this.clearArmed ? this.t().danger : this.t().line)
+          .onClick(() => this.handleClearTap())
+      }
+      .width('100%')
+      .margin({ bottom: 10 })
+
+      // 机内 .bin 同步面板（对齐网页版胶囊风格）
+      if (this.syncPanelOpen && this.machineShotFiles.length > 0) {
+        Column({ space: 8 }) {
+          Row() {
+            Text(`机内 ${this.machineShotFiles.length} 条，未导入 ${this.unimportedCount()} 条`)
+              .fontSize(12).fontColor(this.t().muted).layoutWeight(1)
+            Text('全选未录')
+              .fontSize(12).fontColor(this.t().brand).fontWeight(FontWeight.Medium)
+              .onClick(() => this.selectAllUnimported())
+          }.width('100%')
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.machineShotFiles, (item: OliwareShotFile) => {
+              Text(this.isFileImported(item.f)
+                ? `${item.f} ✓`
+                : `${this.selectedFiles.indexOf(item.f) >= 0 ? '✓ ' : ''}${item.f}`)
+                .fontSize(11.5)
+                .fontColor(this.isFileImported(item.f)
+                  ? this.t().brand
+                  : (this.selectedFiles.indexOf(item.f) >= 0 ? this.t().onBrand : this.t().ink))
+                .backgroundColor(this.isFileImported(item.f)
+                  ? this.t().soft
+                  : (this.selectedFiles.indexOf(item.f) >= 0 ? this.t().brand : this.t().field))
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(14)
+                .border({
+                  width: 1,
+                  color: (this.isFileImported(item.f) || this.selectedFiles.indexOf(item.f) >= 0)
+                    ? this.t().brand : this.t().line
+                })
+                .margin({ right: 6, bottom: 6 })
+                .onClick(() => this.toggleFileSelect(item.f))
+            }, (item: OliwareShotFile) => `${item.f}:${this.selectedFiles.indexOf(item.f) >= 0}:${this.isFileImported(item.f)}`)
+          }
+          .width('100%')
+
+          Button(this.syncLoading ? '拉取中…' : `一键拉取已选 (${this.selectedFiles.length})`)
+            .width('100%').height(36).fontSize(13).fontWeight(FontWeight.Bold)
+            .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(18)
+            .enabled(this.selectedFiles.length > 0 && !this.syncLoading)
+            .onClick(() => this.handleConfirmBatchImport())
+        }
+        .cardBox(this.t().card, this.t().line)
+      }
+
+      // 导入分享 JSON / 备份文件面板
+      if (this.importPanelOpen) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('导入单条分享或备份 JSON').fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+            Blank()
+            Text('收起').fontSize(12).fontColor(this.t().faint)
+              .onClick(() => { this.importPanelOpen = false; })
+          }.width('100%')
+
+          TextArea({ text: this.importJsonInput, placeholder: '粘贴他人分享的单条记录 JSON 或完整备份 JSON…' })
+            .height(82).fontSize(12).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(10)
+            .border({ width: 1, color: this.t().line })
+            .onChange((v: string) => { this.importJsonInput = v; })
+
+          Row({ space: 8 }) {
+            Button('导入粘贴的 JSON')
+              .layoutWeight(1).height(36).fontSize(12.5).fontWeight(FontWeight.Bold)
+              .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(18)
+              .onClick(() => {
+                if (this.onImportJsonText(this.importJsonInput)) {
+                  this.importJsonInput = '';
+                  this.importPanelOpen = false;
+                }
+              })
+            Button('选择本地 .json')
+              .pillBtn(this.t().soft, this.t().ink, this.t().line)
+              .height(36)
+              .onClick(() => {
+                this.importPanelOpen = false;
+                this.onImportJsonFile();
+              })
+          }.width('100%')
+        }
+        .cardBox(this.t().card, this.t().line)
+      }
+
+      // 搜索栏与筛选面板
       Column() {
         Row({ space: 6 }) {
-          Column() {
-            Text('调参时间线').fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-            Text(`共 ${this.totalShotsCount} 杯${this.visibleCount !== this.totalShotsCount ? ` · 筛出 ${this.visibleCount} 杯` : ''}`)
-              .tinyText(this.t().faint).margin({ top: 2 })
-          }
-          .alignItems(HorizontalAlign.Start).layoutWeight(1)
-
-          Button(this.activeFilterCount() > 0
-            ? `筛选(${this.activeFilterCount()}) ${this.filterOpen ? '▴' : '▾'}`
-            : `筛选 ${this.filterOpen ? '▴' : '▾'}`)
-            .softBtn(this.activeFilterCount() > 0 || this.filterOpen ? this.t().okbg : this.t().soft,
-              this.activeFilterCount() > 0 ? this.t().ok : this.t().brand, this.t().line)
-            .height(32).fontSize(12)
-            .onClick(() => {
-              this.filterOpen = !this.filterOpen;
-            })
-
-          Button(this.clearArmed ? '确认清空' : '清空')
-            .softBtn(this.clearArmed ? this.t().warnbg : this.t().soft, this.t().danger, this.t().line)
-            .height(32).fontSize(12)
-            .onClick(() => this.handleClearTap())
-        }
-        .width('100%')
-
-        Row({ space: 6 }) {
-          TextInput({ text: this.fKw, placeholder: '搜风味 / 缺陷 / 备注，多个词用空格隔开' })
-            .layoutWeight(1).height(36).fontSize(12.5).backgroundColor(this.t().field).borderRadius(7)
+          TextInput({ text: this.fKw, placeholder: '搜方案名 / 风味 / 备注 / 文件名，空格隔开' })
+            .layoutWeight(1).height(38).fontSize(12.5).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(10)
+            .border({ width: 1, color: this.t().line })
+            .padding({ left: 10, right: 10 })
             .onChange((v: string) => {
               this.fKw = v;
-              this.reloadShots();
+              this.scheduleSearch();
             })
           if (this.fKw !== '' || this.activeFilterCount() > 0) {
             Button('重置')
-              .softBtn(this.t().soft, this.t().muted, this.t().line)
-              .height(36).fontSize(12)
+              .pillBtn(this.t().soft, this.t().muted, this.t().line)
+              .height(38)
               .onClick(() => this.resetFilter())
           }
         }
-        .width('100%').margin({ top: 8 })
+        .width('100%')
 
         if (this.filterOpen) {
           Row({ space: 8 }) {
@@ -256,8 +557,8 @@ export struct LogTab {
               Text('豆子').tinyText(this.t().muted).margin({ bottom: 3 })
               Select(this.beanFilterOptions())
                 .selected(this.fBeanIndex())
-                .value(this.fBean === 'all' ? '全部豆子' : (this.fBean === '_none' ? '已删除豆子' : this.getBeanName(this.fBean)))
-                .height(34).font({ size: 12 })
+                .value(this.fBean === 'all' ? '全部豆子' : (this.fBean === '_none' ? '未关联/已删除' : this.getBeanName(this.fBean)))
+                .height(34).font({ size: 12 }).fontColor(this.t().ink)
                 .onSelect((i: number) => {
                   this.fBean = i === 0 ? 'all' : this.beanIdByIndex(i);
                   this.reloadShots();
@@ -270,7 +571,7 @@ export struct LogTab {
               Select([{ value: '全部' }, { value: '≥5星' }, { value: '≥4星' }, { value: '≥3星' }, { value: '≥2星' }, { value: '≥1星' }])
                 .selected(this.fStar === 0 ? 0 : 6 - this.fStar)
                 .value(this.fStar === 0 ? '全部' : `≥${this.fStar}星`)
-                .height(34).font({ size: 12 })
+                .height(34).font({ size: 12 }).fontColor(this.t().ink)
                 .onSelect((i: number) => {
                   this.fStar = i === 0 ? 0 : 6 - i;
                   this.reloadShots();
@@ -286,7 +587,7 @@ export struct LogTab {
               Select(this.modeFilterOptions())
                 .selected(this.fModeF === 'all' ? 0 : this.modes.indexOf(this.fModeF) + 1)
                 .value(this.fModeF === 'all' ? '全部模式' : this.fModeF)
-                .height(34).font({ size: 12 })
+                .height(34).font({ size: 12 }).fontColor(this.t().ink)
                 .onSelect((i: number) => {
                   this.fModeF = i === 0 ? 'all' : this.modes[i - 1];
                   this.reloadShots();
@@ -299,7 +600,7 @@ export struct LogTab {
               Select([{ value: '全部时间' }, { value: '近 7 天' }, { value: '近 30 天' }, { value: '近 90 天' }, { value: '今年' }, { value: '自定义区间' }])
                 .selected(this.timeFilterIndex())
                 .value(this.timeFilterLabel())
-                .height(34).font({ size: 12 })
+                .height(34).font({ size: 12 }).fontColor(this.t().ink)
                 .onSelect((i: number) => {
                   this.lfTime = ['all', '7', '30', '90', 'year', 'custom'][i];
                   this.reloadShots();
@@ -338,15 +639,16 @@ export struct LogTab {
           }
         }
       }
-      .cardBox(this.t().card, this.t().line)
+      .width('100%')
+      .margin({ bottom: 8 })
 
       Row() {
-        Text('变化对比').tinyText(this.t().muted)
+        Text('对比基准').tinyText(this.t().muted)
         Blank()
         this.chipBtn('同豆上一杯', this.cmpBase !== 'base', () => this.onChangeCmpBase('prev'))
         this.chipBtn('本豆基线', this.cmpBase === 'base', () => this.onChangeCmpBase('base'))
       }
-      .width('100%').padding({ left: 4, right: 4 }).margin({ bottom: 4 })
+      .width('100%').padding({ left: 2, right: 2 }).margin({ bottom: 4 })
     }
     .width('100%')
   }
@@ -354,34 +656,82 @@ export struct LogTab {
   @Builder
   logCard(r: Shot) {
     Column() {
-      Row() {
-        Text(`${iso(new Date(r.createdAt))} · ${this.getBeanName(r.beanId)}`)
-          .fontSize(12.5).fontColor(this.t().ink).layoutWeight(1)
-        Text(starStr(r.star)).fontSize(11.5).fontColor(this.t().coffee)
+      // 1. 顶部主行：左侧金色标识条 + 豆名/文件名，右侧冰蓝液重 + 金色星级
+      Row({ space: 8 }) {
+        Row()
+          .width(3).height(18).borderRadius(2)
+          .backgroundColor(this.t().brand)
+        Text(this.shotTitle(r))
+          .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (r.yield && r.yield.trim() !== '') {
+          Text(`${r.yield} g`)
+            .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().coffee)
+        }
+        if (r.star > 0) {
+          Text(starStr(r.star)).fontSize(11.5).fontColor(this.t().brand)
+        }
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
-      Text(`${r.dose} → ${r.yield} g / ${r.time} s · 研磨度 ${r.grind} · ${r.temp} ℃ · ${r.mode}`)
-        .fontSize(12).fontColor(this.t().muted).margin({ top: 4 })
-      Text(`${derive(r.dose, r.yield, r.time).ratio} · ${derive(r.dose, r.yield, r.time).flow}`)
-        .fontSize(11.5).fontColor(this.t().coffee).margin({ top: 2 })
-
-      if ((r.flowSamples || []).length >= 2) {
-        Row({ space: 8 }) {
-          Text('流速').tinyText(this.t().faint)
-          Column() {
-            ShotFlowBars({ samples: r.flowSamples || [], barHeight: 22, ink: this.t().brand })
-          }
+      // 2. 副行：时间 · 翻译后方案名 · 模式 · 研磨/水温 + 曲线/通道徽标
+      Row({ space: 6 }) {
+        Text(this.shotSubLine(r))
+          .fontSize(11.5).fontColor(this.t().muted)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-          Text(`${(flowSpanOf(r.flowSamples || []) / 1000).toFixed(1)}s`).tinyText(this.t().faint)
+        if (this.shotHasChanneling(r)) {
+          Text('⚠ 通道')
+            .fontSize(10).fontWeight(FontWeight.Medium).fontColor(this.t().warn)
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .backgroundColor(this.t().warnbg)
+            .border({ width: 1, color: this.t().warnline })
+            .borderRadius(8)
+        } else if (r.screenProfile !== undefined) {
+          Text('✓ 曲线')
+            .fontSize(10).fontWeight(FontWeight.Medium).fontColor(this.t().ok)
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .backgroundColor(this.t().okbg)
+            .border({ width: 1, color: this.t().okline })
+            .borderRadius(8)
         }
-        .width('100%').margin({ top: 6 })
+      }
+      .width('100%')
+      .margin({ top: 5 })
+
+      // 3. 4 列紧凑指标条（对齐网页版 .metrics）
+      Row({ space: 6 }) {
+        this.metricCell('时间', r.time ? `${r.time} s` : '—', this.t().ink)
+        this.metricCell('粉量', r.dose ? `${r.dose} g` : '—', this.t().ink)
+        this.metricCell('液重', r.yield ? `${r.yield} g` : '—', this.t().coffee)
+        this.metricCell('粉液比', derive(r.dose, r.yield, r.time).ratio, this.t().brand)
+      }
+      .width('100%')
+      .margin({ top: 9 })
+
+      // 4. 风味胶囊 / 备注 / 变化对比
+      if ((r.taste || []).length > 0) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(r.taste, (w: string) => {
+            Text(w)
+              .fontSize(11).fontColor(this.t().ink)
+              .backgroundColor(this.t().chip)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(10)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .margin({ right: 5, bottom: 4 })
+          }, (w: string) => `lt-${r.id}-${w}`)
+        }
+        .width('100%').margin({ top: 8 })
       }
 
-      Text((r.taste || []).join(' / ') || '未填风味')
-        .fontSize(12).fontColor(this.t().ink).margin({ top: 5 })
       if (r.note !== '') {
-        Text(`备注：${r.note}`).tinyText(this.t().muted).margin({ top: 2 })
+        Text(r.note)
+          .fontSize(12).fontColor(this.t().muted).lineHeight(17)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .margin({ top: 5 })
       }
       if (this.hasSensory(r.sensory) || (r.defects || []).length > 0) {
         Text(`五维 ${sensoryStr(r.sensory)}${(r.defects || []).length > 0 ? ` · 缺陷 ${r.defects.join('/')}` : ''}`)
@@ -392,36 +742,32 @@ export struct LogTab {
           .tinyText(this.t().faint).margin({ top: 3 })
       }
       Text(this.getShotDiff(r))
-        .fontSize(11.5).fontColor(this.t().warn)
+        .fontSize(11).fontColor(this.t().warn)
         .margin({ top: 5 })
 
-      Column({ space: 6 }) {
-        Row({ space: 6 }) {
-          Button('▤ 卡片')
-            .softBtn(this.t().okbg, this.t().ok, this.t().line)
-            .layoutWeight(1).fontSize(12)
-            .onClick(() => this.onOpenDetail(r.id))
-          Button('✎ 编辑')
-            .softBtn(this.t().soft, this.t().brand, this.t().line)
-            .layoutWeight(1).fontSize(12)
-            .onClick(() => this.onEditShot(r))
-        }
-        .width('100%')
-        Row({ space: 6 }) {
-          Button('设为基线')
-            .softBtn(this.t().soft, this.t().muted, this.t().line)
-            .layoutWeight(1).fontSize(12)
-            .onClick(() => this.onSetBaseline(r))
-          Button('删除')
-            .softBtn(this.t().soft, this.t().danger, this.t().line)
-            .layoutWeight(1).fontSize(12)
-            .onClick(() => this.onDeleteShot(r))
-        }
-        .width('100%')
+      // 5. 单行紧凑胶囊操作栏（对齐网页版）
+      Row({ space: 6 }) {
+        Button('详情 / 分享')
+          .pillBtn(this.t().soft, this.t().brand, this.t().line)
+          .layoutWeight(1.3)
+          .onClick(() => this.onOpenDetail(r.id))
+        Button('编辑')
+          .pillBtn(this.t().soft, this.t().ink, this.t().line)
+          .layoutWeight(1)
+          .onClick(() => this.onEditShot(r))
+        Button('基线')
+          .pillBtn(this.t().soft, this.t().muted, this.t().line)
+          .layoutWeight(0.9)
+          .onClick(() => this.onSetBaseline(r))
+        Button('删除')
+          .pillBtn(this.isDarkTheme() ? '#281515' : this.t().soft, this.t().danger, this.t().line)
+          .layoutWeight(0.9)
+          .onClick(() => this.onDeleteShot(r))
       }
-      .width('100%').margin({ top: 8 })
+      .width('100%').margin({ top: 10 })
     }
     .cardBox(this.t().card, this.t().line)
+    .onClick(() => this.onOpenDetail(r.id))
   }
 
   build() {
@@ -430,7 +776,7 @@ export struct LogTab {
         this.filterHeader()
 
         if (this.totalShotsCount === 0) {
-          Text('还没有记录。保存一杯后这里会出现调参时间线。')
+          Text('还没有萃取记录。保存一杯、同步咖啡机或点右上角「导入」即可开始。')
             .tinyText(this.t().muted).width('100%').padding(16)
         } else if (this.visibleCount === 0) {
           Text('没有符合筛选条件的记录。点「重置」看全部。')
@@ -441,7 +787,7 @@ export struct LogTab {
               ListItem() {
                 this.logCard(r)
               }
-            }, (r: Shot) => `${r.id}-${r.updatedAt}-${this.cmpBase}`)
+            }, (r: Shot) => `${r.id}-${r.updatedAt}-${this.cmpBase}-${this.themeName}-${this.rev}`)
           }
           .width('100%')
           .layoutWeight(1)

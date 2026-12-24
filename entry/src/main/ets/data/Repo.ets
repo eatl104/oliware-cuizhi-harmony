@@ -6,7 +6,7 @@ import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppDoc, Bean, Shot, newDoc } from '../model/Model';
-import { cloneDoc, mergeDocs, normalizeDoc, todayIso } from '../model/Logic';
+import { SingleShotExportDoc, cloneDoc, mergeDocs, mergeImportedPayload, normalizeDoc, sanitizeProfileAliases, todayIso } from '../model/Logic';
 
 const TAG: string = 'CuizhiRepo';
 const FILE_NAME: string = 'cuizhi-data.json';
@@ -14,6 +14,10 @@ const MEDIA_DIR_NAME: string = 'media';
 const PREF_NAME: string = 'cuizhi_settings';
 const JPEG_DATA_PREFIX: string = 'data:image/jpeg;base64,';
 const PNG_DATA_PREFIX: string = 'data:image/png;base64,';
+/** 媒体 Base64 内存缓存上限（字符数，UTF-16 约占 16 MB 堆内存），超出后按写入顺序淘汰最旧条目。 */
+const MEDIA_CACHE_MAX_CHARS: number = 8 * 1024 * 1024;
+/** 防抖落盘时，两次 .bak 备份之间的最小间隔。 */
+const BACKUP_MIN_INTERVAL_MS: number = 30 * 60 * 1000;
 export const DEFAULT_SYNC_URL: string = 'http://192.168.10.66:8080/api/coffee/data';
 
 export interface SyncOutcome {
@@ -27,6 +31,7 @@ interface RemoteGetResult {
   message: string;
   doc: AppDoc | null;
   etag: string;
+  notModified?: boolean;
 }
 
 interface RemotePutResult {
@@ -79,8 +84,13 @@ export class Repo {
   private pref: preferences.Preferences | null = null;
   private saveTimer: number = -1;
   private pendingDoc: AppDoc | null = null;
+  private pendingDurable: boolean = false;
+  private lastBackupAt: number = 0;
+  private lastRemoteEtag: string = '';
   /** 内存缓存：媒体文件名 -> Base64 data URI，避免反复同步时重复读盘编码。 */
   private mediaDataCache: Map<string, string> = new Map<string, string>();
+  private mediaCacheKeys: string[] = [];
+  private mediaCacheChars: number = 0;
 
   init(ctx: common.Context): AppDoc {
     this.dir = ctx.filesDir;
@@ -163,7 +173,7 @@ export class Repo {
         }
         fs.renameSync(tmpPath, fullPath);
       }
-      this.mediaDataCache.set(fileName, ref);
+      this.rememberMedia(fileName, ref);
       return fileUri.getUriFromPath(fullPath);
     } catch (e) {
       const err = e as BusinessError;
@@ -221,10 +231,7 @@ export class Repo {
       const b64: string = new util.Base64Helper().encodeToStringSync(new Uint8Array(buf), util.Type.BASIC);
       const mime: string = fileName.endsWith('.png') ? PNG_DATA_PREFIX : JPEG_DATA_PREFIX;
       const dataUri: string = `${mime}${b64}`;
-      if (this.mediaDataCache.size > 80) {
-        this.mediaDataCache.clear();
-      }
-      this.mediaDataCache.set(fileName, dataUri);
+      this.rememberMedia(fileName, dataUri);
       return dataUri;
     } catch (e) {
       const err = e as BusinessError;
@@ -238,6 +245,33 @@ export class Repo {
           // ignore close error
         }
       }
+    }
+  }
+
+  /** 写入内存缓存并按总字符数上限淘汰最旧条目，避免几十 MB Base64 常驻。 */
+  private rememberMedia(fileName: string, dataUri: string): void {
+    const prev: string | undefined = this.mediaDataCache.get(fileName);
+    if (prev !== undefined) {
+      this.mediaCacheChars -= prev.length;
+    } else {
+      this.mediaCacheKeys.push(fileName);
+    }
+    this.mediaDataCache.set(fileName, dataUri);
+    this.mediaCacheChars += dataUri.length;
+    while (this.mediaCacheChars > MEDIA_CACHE_MAX_CHARS && this.mediaCacheKeys.length > 0) {
+      const oldest: string | undefined = this.mediaCacheKeys.shift();
+      if (oldest === undefined) {
+        break;
+      }
+      const dropped: string | undefined = this.mediaDataCache.get(oldest);
+      if (dropped === undefined) {
+        continue;
+      }
+      this.mediaCacheChars -= dropped.length;
+      this.mediaDataCache.delete(oldest);
+    }
+    if (this.mediaCacheChars < 0) {
+      this.mediaCacheChars = 0;
     }
   }
 
@@ -275,18 +309,21 @@ export class Repo {
     return `${this.dir}/${FILE_NAME}`;
   }
 
-  /** 高频输入防抖落盘：合并连续按键写盘，避免每次敲字同步 fsync。 */
-  saveDebounced(doc: AppDoc, delayMs: number = 360): void {
+  /** 高频输入防抖落盘：合并连续按键写盘，默认跳过 fsync 与频繁 .bak 拷贝，退出时由 flushPendingSave 兜底落盘。 */
+  saveDebounced(doc: AppDoc, delayMs: number = 360, durable: boolean = false): void {
     this.pendingDoc = doc;
+    this.pendingDurable = durable;
     if (this.saveTimer !== -1) {
       clearTimeout(this.saveTimer);
     }
     this.saveTimer = setTimeout(() => {
       this.saveTimer = -1;
       const d: AppDoc | null = this.pendingDoc;
+      const durableNow: boolean = this.pendingDurable;
       this.pendingDoc = null;
+      this.pendingDurable = true;
       if (d !== null) {
-        this.save(d);
+        this.save(d, durableNow);
       }
     }, delayMs);
   }
@@ -296,32 +333,44 @@ export class Repo {
       clearTimeout(this.saveTimer);
       this.saveTimer = -1;
     }
+    this.pendingDurable = true;
     if (this.pendingDoc !== null) {
       const d: AppDoc = this.pendingDoc;
       this.pendingDoc = null;
-      return this.save(d);
+      return this.save(d, true);
     }
     return true;
   }
 
-  save(doc: AppDoc): boolean {
+  /**
+   * 原子写盘。durable=true 时额外 fsync 并强制刷新 .bak（关键动作）；
+   * durable=false 时跳过 fsync，且 .bak 最多每 30 分钟刷新一次（高频输入/首帧）。
+   */
+  save(doc: AppDoc, durable: boolean = true): boolean {
     if (this.saveTimer !== -1) {
       clearTimeout(this.saveTimer);
       this.saveTimer = -1;
     }
     this.pendingDoc = null;
+    this.pendingDurable = true;
     this.externalizeDocMedia(doc);
     const path: string = this.dataPath();
     const tmp: string = `${path}.tmp`;
     try {
       if (fs.accessSync(path)) {
-        fs.copyFileSync(path, `${path}.bak`);
+        const now: number = Date.now();
+        if (durable || this.lastBackupAt === 0 || now - this.lastBackupAt > BACKUP_MIN_INTERVAL_MS) {
+          fs.copyFileSync(path, `${path}.bak`);
+          this.lastBackupAt = now;
+        }
       }
       const text: string = JSON.stringify(doc);
       const file = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       try {
         fs.writeSync(file.fd, text);
-        fs.fsyncSync(file.fd);
+        if (durable) {
+          fs.fsyncSync(file.fd);
+        }
       } finally {
         fs.closeSync(file);
       }
@@ -372,39 +421,76 @@ export class Repo {
   }
 
   /**
-   * 与 NAS 同步：支持 ETag / If-Match 并发保护（412 自动重拉合并一次）与可选鉴权 Token。
+   * 生成不含 updatedAt / exportedAt 的内容指纹，用于判断合并结果与远端是否实质一致，避免无变化全量 PUT。
+   */
+  private docContentSignature(doc: AppDoc): string {
+    const snap: AppDoc = cloneDoc(doc);
+    snap.updatedAt = 0;
+    snap.exportedAt = '';
+    return JSON.stringify(snap);
+  }
+
+  /**
+   * 与 NAS 同步：支持 If-None-Match（304 零传输跳过）、内容指纹去重（无变化不 PUT）与 ETag / If-Match 并发保护。
    * 注意：不在此函数内部直接覆盖本地磁盘，交由调用方确认本机 docRev 未变后再原子落盘。
    */
-  async sync(local: AppDoc, url: string, authToken: string = ''): Promise<SyncOutcome> {
+  async sync(local: AppDoc, url: string, authToken: string = '', localDirty: boolean = true): Promise<SyncOutcome> {
     const target: string = (url || DEFAULT_SYNC_URL).trim();
     if (!target) {
       return { ok: false, message: '还没填 NAS 地址', doc: null };
     }
     this.flushPendingSave();
     const base: AppDoc = this.prepare(local);
+    // base 在整轮同步中不变：指纹按需计算一次，412 重试时不再重复全量克隆
+    let baseSig: string = '';
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const got: RemoteGetResult = await this.getRemote(target, authToken);
+      const ifNoneMatch: string = (!localDirty && attempt === 0) ? this.lastRemoteEtag : '';
+      const got: RemoteGetResult = await this.getRemote(target, authToken, ifNoneMatch);
+      if (got.notModified) {
+        return { ok: true, message: '已是最新', doc: null };
+      }
       if (!got.ok && got.message !== 'empty') {
         return { ok: false, message: got.message, doc: null };
       }
 
       let merged: AppDoc = base;
+      let remoteSig: string = '';
       if (got.doc !== null) {
         try {
           const remoteLocalMedia: AppDoc = this.externalizeDocMedia(this.normalizeRemote(got.doc));
+          remoteSig = this.docContentSignature(remoteLocalMedia);
           merged = mergeDocs(base, remoteLocalMedia);
         } catch (e) {
           hilog.error(0x0000, TAG, '合并远端数据失败 %{public}s', JSON.stringify(e));
           return { ok: false, message: '远端数据格式不对，已保留本机数据', doc: null };
         }
       }
+
+      // 若远端已有数据且合并后与远端内容完全一致，跳过无意义的全量 Base64 PUT
+      if (got.doc !== null && this.docContentSignature(merged) === remoteSig) {
+        if (got.etag !== '') {
+          this.lastRemoteEtag = got.etag;
+        }
+        if (baseSig === '') {
+          baseSig = this.docContentSignature(base);
+        }
+        const localChanged: boolean = baseSig !== remoteSig;
+        return {
+          ok: true,
+          message: localChanged ? '已从 NAS 更新' : '已是最新',
+          doc: localChanged ? merged : null
+        };
+      }
+
       merged.updatedAt = Date.now();
       merged.exportedAt = new Date().toISOString();
 
       const transferDoc: AppDoc = this.hydrateDocForTransfer(merged);
       const putRes: RemotePutResult = await this.putRemote(target, transferDoc, got.etag, authToken);
       if (putRes.ok) {
+        // PUT 后服务端 ETag 已变化，本地缓存必然过期，无条件清空
+        this.lastRemoteEtag = '';
         this.externalizeDocMedia(merged);
         return { ok: true, message: got.doc === null ? '已上传到 NAS' : '已和 NAS 同步', doc: merged };
       }
@@ -450,7 +536,96 @@ export class Repo {
     }
   }
 
-  /** 从本地 JSON 备份文件导入并与当前数据按 ID 合并（不会冲掉本机更新的数据）。 */
+  /** 导出单条萃取记录 JSON 文件（含关联豆卡与方案别名，支持网页版/App 互导）。 */
+  async exportSingleShot(ctx: common.UIAbilityContext, payload: SingleShotExportDoc, fileName: string): Promise<string> {
+    try {
+      const docPicker = new picker.DocumentViewPicker(ctx);
+      const opts = new picker.DocumentSaveOptions();
+      opts.newFileNames = [fileName];
+      const uris: string[] = await docPicker.save(opts);
+      if (!uris || uris.length === 0) {
+        return '已取消导出';
+      }
+      const copy: SingleShotExportDoc = JSON.parse(JSON.stringify(payload)) as SingleShotExportDoc;
+      copy.beans.forEach((b: Bean) => {
+        if (b.img) {
+          b.img = this.hydrateMediaRef(b.img);
+        }
+      });
+      copy.shots.forEach((s: Shot) => {
+        if (s.photo) {
+          s.photo = this.hydrateMediaRef(s.photo);
+        }
+      });
+      const file = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, JSON.stringify(copy));
+        fs.fsyncSync(file.fd);
+      } finally {
+        fs.closeSync(file);
+      }
+      return '已导出单条萃取记录 JSON';
+    } catch (e) {
+      const err = e as BusinessError;
+      hilog.error(0x0000, TAG, '导出单条记录失败 code=%{public}d msg=%{public}s', err.code, err.message);
+      return '导出失败，请稍后再试';
+    }
+  }
+
+  /**
+   * 从 JSON 字符串导入完整备份或单条分享记录（自动做星级限幅、危险键过滤与按 ID 合并）。
+   */
+  importSharedJsonText(text: string, currentDoc: AppDoc, preserveSettingsHint: boolean = false): SyncOutcome {
+    const trimmed: string = (text || '').trim();
+    if (trimmed === '') {
+      return { ok: false, message: '请输入或粘贴 JSON 内容', doc: null };
+    }
+    try {
+      const rawObj: Object = JSON.parse(trimmed) as Object;
+      if (rawObj === null || typeof rawObj !== 'object') {
+        return { ok: false, message: '不是有效的 JSON 对象', doc: null };
+      }
+      const asDoc: AppDoc = rawObj as AppDoc;
+      const asShot: Shot = rawObj as Shot;
+      const asSingle: SingleShotExportDoc = rawObj as SingleShotExportDoc;
+      let incoming: AppDoc;
+      let preserveSettings: boolean = preserveSettingsHint;
+      if (Array.isArray(asDoc.shots) || Array.isArray(asDoc.beans)) {
+        if (asSingle.kind === 'single-shot') {
+          preserveSettings = true;
+        } else if (Array.isArray(asDoc.shots) && asDoc.shots.length <= 1 && (!Array.isArray(asDoc.beans) || asDoc.beans.length <= 1) && (!Array.isArray(asDoc.deleted) || asDoc.deleted.length === 0)) {
+          // 兼容旧版网页端导出的单条分享（未带 kind 字段且携带默认 classic theme），避免覆盖本机全局设置
+          preserveSettings = true;
+        }
+        incoming = normalizeDoc(asDoc);
+      } else if (typeof asShot.id === 'string' && asShot.id.trim() !== '' && (typeof asShot.createdAt === 'string' || asShot.screenProfile !== undefined)) {
+        preserveSettings = true;
+        const wrap: AppDoc = newDoc();
+        wrap.shots = [asShot];
+        incoming = normalizeDoc(wrap);
+      } else {
+        return { ok: false, message: '不是有效的「萃志」备份或单条分享 JSON', doc: null };
+      }
+      incoming.profileAliases = sanitizeProfileAliases(incoming.profileAliases);
+      const beforeShots: number = currentDoc.shots.length;
+      const normalized: AppDoc = this.externalizeDocMedia(incoming);
+      const merged: AppDoc = mergeImportedPayload(this.prepare(currentDoc), normalized, preserveSettings);
+      merged.updatedAt = Date.now();
+      merged.exportedAt = new Date().toISOString();
+      this.save(merged);
+      const addedShots: number = Math.max(0, merged.shots.length - beforeShots);
+      const msg: string = addedShots > 0
+        ? `已导入：新增 ${addedShots} 条记录（现共 ${merged.beans.length} 支豆 · ${merged.shots.length} 杯）`
+        : `已合并更新（现共 ${merged.beans.length} 支豆 · ${merged.shots.length} 杯）`;
+      return { ok: true, message: msg, doc: merged };
+    } catch (e) {
+      const err = e as BusinessError;
+      hilog.error(0x0000, TAG, '解析导入 JSON 失败 code=%{public}d msg=%{public}s', err.code, err.message);
+      return { ok: false, message: 'JSON 解析失败，请检查内容是否完整', doc: null };
+    }
+  }
+
+  /** 从本地 JSON 备份或单条分享文件导入并与当前数据按 ID 合并（不会冲掉本机更新的数据）。 */
   async importBackup(ctx: common.UIAbilityContext, currentDoc: AppDoc): Promise<SyncOutcome> {
     let file: fs.File | null = null;
     try {
@@ -474,20 +649,7 @@ export class Repo {
       file = null;
 
       const text: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
-      const parsed: AppDoc = JSON.parse(text) as AppDoc;
-      if (!parsed || (!Array.isArray(parsed.beans) && !Array.isArray(parsed.shots))) {
-        return { ok: false, message: '不是有效的「萃志」备份文件', doc: null };
-      }
-      const normalized: AppDoc = this.externalizeDocMedia(normalizeDoc(parsed));
-      const merged: AppDoc = mergeDocs(this.prepare(currentDoc), normalized);
-      merged.updatedAt = Date.now();
-      merged.exportedAt = new Date().toISOString();
-      this.save(merged);
-      return {
-        ok: true,
-        message: `已合并备份：现共 ${merged.beans.length} 支豆 · ${merged.shots.length} 杯`,
-        doc: merged
-      };
+      return this.importSharedJsonText(text, currentDoc);
     } catch (e) {
       const err = e as BusinessError;
       hilog.error(0x0000, TAG, '导入备份失败 code=%{public}d msg=%{public}s', err.code, err.message);
@@ -515,10 +677,13 @@ export class Repo {
     return out;
   }
 
-  private async getRemote(url: string, authToken: string): Promise<RemoteGetResult> {
+  private async getRemote(url: string, authToken: string, ifNoneMatch: string = ''): Promise<RemoteGetResult> {
     const req = http.createHttp();
     try {
       const headers: Record<string, string> = { 'Accept': 'application/json' };
+      if (ifNoneMatch !== '') {
+        headers['If-None-Match'] = ifNoneMatch;
+      }
       const auth: string = buildAuthHeader(authToken);
       if (auth !== '') {
         headers['Authorization'] = auth;
@@ -531,6 +696,9 @@ export class Repo {
         header: headers
       });
       const etag: string = extractEtag(resp.header);
+      if (resp.responseCode === 304) {
+        return { ok: true, message: 'not_modified', doc: null, etag: etag || ifNoneMatch, notModified: true };
+      }
       if (resp.responseCode === 404) {
         return { ok: true, message: 'empty', doc: null, etag: '' };
       }

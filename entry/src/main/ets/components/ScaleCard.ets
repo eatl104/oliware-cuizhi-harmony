@@ -44,7 +44,7 @@ function softBtn(bg: string, ink: string, line: string) {
 
 @Component
 export struct ScaleCard {
-  @Prop themeName: string = 'classic';
+  @Prop themeName: string = 'obsidian';
   @Prop targetTime: string = '28';
   onDoseMeasured: (doseText: string) => void = () => {};
   onBrewFinished: (yieldText: string, timeText: string, samples: FlowSample[], tip: string) => void = () => {};
@@ -483,7 +483,7 @@ export struct ScaleCard {
           .height(38)
           .fontSize(14)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFF')
+          .fontColor(this.brewArmed ? '#FFFFFF' : this.t().onBrand)
           .backgroundColor(this.brewArmed ? this.t().danger : this.t().brand)
           .borderRadius(9)
           .margin({ top: 8 })

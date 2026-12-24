@@ -8,7 +8,7 @@ const TAG: string = 'CuizhiAbility';
 
 export function applyWindowTheme(win: window.Window, themeName: string): void {
   const t: Theme = themeOf(themeName);
-  const isDark: boolean = themeName === 'dark';
+  const isDark: boolean = themeName === 'dark' || themeName === 'obsidian' || themeName === '';
   try {
     win.setWindowSystemBarProperties({
       statusBarColor: t.screen.toUpperCase(),
@@ -47,7 +47,7 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       const win: window.Window = windowStage.getMainWindowSync();
-      applyWindowTheme(win, 'classic');
+      applyWindowTheme(win, 'obsidian');
     });
   }
 
