@@ -11,9 +11,9 @@ import { derive, iso, preShort, segBrief, shotRow, starStr } from '../model/Logi
 function cardBox(bg: string, line: string) {
   .width('100%')
   .alignItems(HorizontalAlign.Start)
-  .padding(13)
+  .padding(14)
   .backgroundColor(bg)
-  .borderRadius(12)
+  .borderRadius(16)
   .border({ width: 1, color: line })
   .margin({ bottom: 10 })
 }

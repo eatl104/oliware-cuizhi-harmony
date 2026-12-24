@@ -385,13 +385,13 @@ describe('BrewSession 蓝牙秤称豆与萃取状态机 & BeanDraft', () => {
   });
 });
 
-describe('Web 同步优化：曜石金默认主题、方案名称映射、安全限幅与单条分享', () => {
-  it('默认皮肤为曜石金 obsidian 且包含深色按键文字 onBrand', () => {
+describe('Web 同步优化：暖白编辑风统一配色、方案名称映射、安全限幅与单条分享', () => {
+  it('统一使用暖白编辑风（非黑色背景）且 themeOf 对任意主题名均返回暖白香槟金配色', () => {
     const doc = Model.newDoc();
-    assert.equal(doc.theme, 'obsidian');
-    assert.equal(Model.themeOf('').brand, '#dbbb7d');
-    assert.equal(Model.themeOf('obsidian').onBrand, '#171309');
-    assert.equal(Model.themeOf('classic').onBrand, '#ffffff');
+    assert.equal(Model.themeOf('').bg, '#F4F1EA');
+    assert.equal(Model.themeOf('obsidian').bg, '#F4F1EA');
+    assert.equal(Model.themeOf('classic').brand, '#B6873C');
+    assert.equal(Model.themeOf(doc.theme).onBrand, '#FFFFFF');
   });
 
   it('dispProfileName 支持精确匹配、最长前缀匹配与自定义别名覆盖，并过滤危险键', () => {
@@ -571,5 +571,120 @@ describe('代码审核修复与方案 2（单卡多批次复购）', () => {
     const savedFromDraft = DraftMod.buildBeanFromDraft(draft, updated, null);
     assert.equal(Logic.batchCountOf(savedFromDraft), 2);
     assert.equal(savedFromDraft.batches[1].packLeft, '150');
+  });
+});
+
+describe('机内萃取方案解析（GET /api/profiles）与自动填充映射', () => {
+  it('parseOliwareProfilesJson 精确解析固件对象数组并兼容纯字符串数组', () => {
+    const fwJson = JSON.stringify({
+      active: 1,
+      profiles: [
+        { i: 0, n: 'Classic', m: 0, tc: 92, tw: 36, pre: 4, c: [[90, 28, 2]] },
+        { i: 1, n: 'Lever', m: 0, tc: 93, tw: 40, pre: 6, c: [[30, 5, 1], [90, 15, 2], [60, 12, 3]] },
+        { i: 2, n: 'Flow · Light', m: 1, tc: 94, tw: 45, pre: 0, c: [[20, 10, 1], [28, 20, 2]] },
+        { i: 3, n: 'Manual Pressure', m: 0, tc: 92, tw: 0, pre: 0, c: [] }
+      ]
+    });
+    const list = Logic.parseOliwareProfilesJson(fwJson);
+    assert.equal(list.length, 4);
+    assert.equal(list[0].active, false);
+    assert.equal(list[1].active, true);
+    assert.equal(list[1].name, 'Lever');
+    assert.equal(list[1].targetTemp, 93);
+    assert.equal(list[1].targetWeight, 40);
+    assert.equal(list[1].preinfSec, 6);
+    assert.equal(list[1].steps.length, 3);
+    assert.equal(list[1].steps[1].target, 9);
+
+    const legacy = Logic.parseOliwareProfilesJson(JSON.stringify({ active: 0, profiles: ['Classic', 'Flow'] }));
+    assert.equal(legacy.length, 2);
+    assert.equal(legacy[0].active, true);
+    assert.equal(legacy[1].mode, 1);
+  });
+
+  it('mapMachineProfileToParams 正确映射恒压、变压分段、变流分段与手动方案', () => {
+    const classic = Logic.mapMachineProfileToParams({
+      idx: 0, name: 'Classic', active: true, mode: 0, targetTemp: 92, targetWeight: 36, preinfSec: 4,
+      steps: [{ target: 9, durSec: 28, rampSec: 2 }]
+    });
+    assert.equal(classic.mode, '恒压');
+    assert.equal(classic.segKind, 'pressure');
+    assert.equal(classic.temp, '92');
+    assert.equal(classic.yield, '36');
+    assert.equal(classic.preMode, '时间');
+    assert.equal(classic.preVal, '4');
+    assert.equal(classic.pressure, '9');
+    assert.equal(classic.curve, 'Classic');
+
+    const lever = Logic.mapMachineProfileToParams({
+      idx: 1, name: 'Lever', active: false, mode: 0, targetTemp: 93, targetWeight: 40, preinfSec: 6,
+      steps: [
+        { target: 3, durSec: 5, rampSec: 1 },
+        { target: 9, durSec: 15, rampSec: 2 },
+        { target: 6, durSec: 0, rampSec: 2 }
+      ]
+    });
+    assert.equal(lever.mode, '变压');
+    assert.equal(lever.segs.length, 3);
+    assert.equal(lever.segs[0].p, '3');
+    assert.equal(lever.segs[0].trig, '到时间');
+    assert.equal(lever.segs[0].until, '5 s');
+    assert.equal(lever.segs[2].trig, '到液量');
+    assert.equal(lever.segs[2].until, '40 ml');
+    assert.equal(lever.pressure, '9');
+
+    const flow = Logic.mapMachineProfileToParams({
+      idx: 2, name: 'Flow · Light', active: false, mode: 1, targetTemp: 94, targetWeight: 45, preinfSec: 0,
+      steps: [
+        { target: 2, durSec: 10, rampSec: 1 },
+        { target: 2.8, durSec: 20, rampSec: 2 }
+      ]
+    });
+    assert.equal(flow.mode, '变流');
+    assert.equal(flow.segKind, 'flow');
+    assert.equal(flow.preMode, '无');
+    assert.equal(flow.preVal, '0');
+    assert.equal(flow.segs[1].flow, '2.8');
+
+    const manual = Logic.mapMachineProfileToParams({
+      idx: 3, name: 'Manual Pressure', active: false, mode: 0, targetTemp: 92, targetWeight: 0, preinfSec: 0,
+      steps: []
+    });
+    assert.equal(manual.mode, '变压');
+    assert.equal(manual.opMode, '手动实时');
+    assert.equal(manual.yield, '');
+
+    const plan = Logic.buildMachineProfilePlan({
+      idx: 1, name: 'Lever', active: true, mode: 0, targetTemp: 93, targetWeight: 40, preinfSec: 5,
+      steps: [{ target: 9, durSec: 15, rampSec: 2 }, { target: 6, durSec: 10, rampSec: 3 }]
+    });
+    assert.ok(plan !== null);
+    assert.equal(plan.mode, 'pressure');
+    assert.equal(plan.preinfSec, 5);
+    assert.equal(plan.totalSec, 30);
+    assert.ok(plan.points.length >= 6);
+    assert.equal(Logic.buildMachineProfilePlan(null), null);
+  });
+
+  it('豆子默认萃取方案（defaultProfile）在 BeanDraft 与 normalizeDoc 中完整保存与透传', () => {
+    let draft = DraftMod.newBeanDraft(false);
+    draft = DraftMod.draftSetField(draft, 'name', '花魁日晒');
+    draft = DraftMod.draftSetField(draft, 'defaultProfile', 'Lever');
+    assert.equal(DraftMod.draftGetField(draft, 'defaultProfile'), 'Lever');
+
+    const created = DraftMod.buildBeanFromDraft(draft, undefined, null);
+    assert.equal(created.defaultProfile, 'Lever');
+
+    const editDraft = DraftMod.editBeanDraft(created);
+    assert.equal(editDraft.defaultProfile, 'Lever');
+    const clearedDraft = DraftMod.draftSetField(editDraft, 'defaultProfile', '');
+    const updated = DraftMod.buildBeanFromDraft(clearedDraft, created, null);
+    assert.equal(updated.defaultProfile, undefined);
+
+    const doc = Model.newDoc();
+    doc.beans = [{ ...created, defaultProfile: '  Bloom  ' }, { ...updated, id: 'b2', defaultProfile: '   ' }];
+    const norm = Logic.normalizeDoc(doc);
+    assert.equal(norm.beans[0].defaultProfile, 'Bloom');
+    assert.equal(norm.beans[1].defaultProfile, undefined);
   });
 });

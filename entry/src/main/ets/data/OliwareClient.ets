@@ -8,8 +8,8 @@ import { util } from '@kit.ArkTS';
 import { http, webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { AppDoc, ScreenProfile, Shot } from '../model/Model';
-import { copyScreenProfile, ParsedOliwareShot, parseOliwareShotBin } from '../model/Logic';
+import { AppDoc, OliwareProfileItem, ScreenProfile, Shot } from '../model/Model';
+import { copyScreenProfile, ParsedOliwareShot, parseOliwareProfilesJson, parseOliwareShotBin } from '../model/Logic';
 
 const TAG: string = 'OliwareClient';
 
@@ -38,7 +38,7 @@ export interface OliwareFrame {
   profileIdx: number;
   /** 当前方案原始名 */
   profileName: string;
-  /** 目标模式：1=压力，2=流量 */
+  /** 目标模式：0=压力，1=流量 */
   targetMode: number;
   /** 目标值（bar 或 ml/s） */
   targetVal: number;
@@ -52,12 +52,6 @@ export interface OliwareFrame {
   curStep: number;
   /** 总步数 */
   totalSteps: number;
-}
-
-export interface OliwareProfileItem {
-  idx: number;
-  name: string;
-  active: boolean;
 }
 
 interface RawOliwarePayload {
@@ -259,11 +253,6 @@ export interface OliwareShotFile {
   sz: number;
 }
 
-interface RawProfilesResponse {
-  active?: number;
-  profiles?: string[];
-}
-
 /** 获取咖啡机方案列表（GET /api/profiles）。 */
 export async function fetchOliwareProfiles(hostInput: string): Promise<OliwareProfileItem[]> {
   const base: string = normalizeOliwareHttpBase(hostInput);
@@ -281,19 +270,7 @@ export async function fetchOliwareProfiles(hostInput: string): Promise<OliwarePr
     if (res.responseCode !== 200) {
       return [];
     }
-    const parsed: RawProfilesResponse = JSON.parse(String(res.result)) as RawProfilesResponse;
-    if (!parsed || !Array.isArray(parsed.profiles)) {
-      return [];
-    }
-    const activeIdx: number = typeof parsed.active === 'number' ? parsed.active : -1;
-    const out: OliwareProfileItem[] = [];
-    for (let i: number = 0; i < parsed.profiles.length; i++) {
-      const name: string = typeof parsed.profiles[i] === 'string' ? parsed.profiles[i].trim() : '';
-      if (name !== '') {
-        out.push({ idx: i, name: name, active: i === activeIdx });
-      }
-    }
-    return out;
+    return parseOliwareProfilesJson(String(res.result));
   } catch (e) {
     hilog.warn(0x0000, TAG, 'fetch profiles failed: %{public}s', JSON.stringify(e));
     return [];
@@ -302,7 +279,7 @@ export async function fetchOliwareProfiles(hostInput: string): Promise<OliwarePr
   }
 }
 
-/** 切换咖啡机当前激活方案（POST /api/profile?idx=...）。 */
+/** 切换咖啡机当前激活方案（POST /api/profile?idx=...，固件返回 202 排队或 200）。 */
 export async function switchOliwareProfile(hostInput: string, idx: number): Promise<boolean> {
   const base: string = normalizeOliwareHttpBase(hostInput);
   if (base === '' || idx < 0) {
@@ -319,10 +296,42 @@ export async function switchOliwareProfile(hostInput: string, idx: number): Prom
       connectTimeout: 2500,
       readTimeout: 3000
     });
-    return res.responseCode === 200;
+    return res.responseCode === 200 || res.responseCode === 202;
   } catch (e) {
     hilog.warn(0x0000, TAG, 'switch profile failed: %{public}s', JSON.stringify(e));
     return false;
+  } finally {
+    req.destroy();
+  }
+}
+
+/** 读取咖啡机实时诊断信息（GET /api/diag）。 */
+export async function fetchOliwareDiag(hostInput: string): Promise<string> {
+  const base: string = normalizeOliwareHttpBase(hostInput);
+  if (base === '') {
+    return '';
+  }
+  const req: http.HttpRequest = http.createHttp();
+  try {
+    const res: http.HttpResponse = await req.request(`${base}/api/diag`, {
+      method: http.RequestMethod.GET,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: 3000,
+      readTimeout: 5000
+    });
+    if (res.responseCode !== 200) {
+      return `HTTP ${res.responseCode}`;
+    }
+    const raw: string = String(res.result || '').trim();
+    try {
+      const obj: Object = JSON.parse(raw) as Object;
+      return JSON.stringify(obj, null, 2);
+    } catch (e) {
+      return raw;
+    }
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'fetch diag failed: %{public}s', JSON.stringify(e));
+    return '';
   } finally {
     req.destroy();
   }

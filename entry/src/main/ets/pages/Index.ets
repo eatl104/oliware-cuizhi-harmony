@@ -9,11 +9,11 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { syncSystemBarTheme } from '../entryability/EntryAbility';
 import { DEFAULT_SYNC_URL, Repo, SyncOutcome } from '../data/Repo';
-import { loadAiApiKey, saveAiApiKey } from '../data/SecretStore';
+import { loadAiApiKey, saveAiApiKey, SaveSecretResult } from '../data/SecretStore';
 import { discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup } from '../data/OliwareClient';
 import {
   AppDoc, Bean, BeanBatch, BEAN_COLORS, COMMON_TASTE, DEFAULT_BASE, FLAVORS, newDoc,
-  ScreenProfile, Seg, Shot, Theme, themeOf, zeroSensory
+  OliwareProfileItem, ScreenProfile, Seg, Shot, Theme, themeOf, zeroSensory
 } from '../model/Model';
 import {
   activeBatchOf, addBeanBatch, ageOn, batchCountOf, beanUsage, bestShotOf, buildDocAnalytics,
@@ -47,7 +47,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(8)
+  .borderRadius(20)
   .border({ width: 1, color: line })
 }
 
@@ -92,6 +92,7 @@ struct Index {
   @State syncToken: string = '';
   @State autoSync: boolean = true;
   @State machineHost: string = '';
+  @State machineProfileNames: string[] = [];
   @State aiBaseUrl: string = '';
   @State aiApiKey: string = '';
   @State aiModel: string = '';
@@ -109,6 +110,7 @@ struct Index {
   private docRev: number = 1;
   private lastSyncedRev: number = 0;
   private syncPending: boolean = false;
+  private aiKeyDirty: boolean = false;
 
   aboutToAppear(): void {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -229,7 +231,7 @@ struct Index {
   private async hydrateAiKey(ctx: common.Context): Promise<void> {
     try {
       const key: string = await loadAiApiKey(ctx);
-      if (key !== '' && key !== this.aiApiKey) {
+      if (!this.aiKeyDirty && key !== '' && key !== this.aiApiKey) {
         this.aiApiKey = key;
       }
     } catch (e) {
@@ -239,6 +241,7 @@ struct Index {
   }
 
   private async persistAiConfig(): Promise<void> {
+    this.aiKeyDirty = true;
     this.aiBaseUrl = this.aiBaseUrl.trim();
     this.aiApiKey = this.aiApiKey.trim();
     this.aiModel = this.aiModel.trim() || 'deepseek-chat';
@@ -247,17 +250,22 @@ struct Index {
     if (this.ctx === null) {
       return;
     }
-    let encrypted: boolean = true;
+    let res: SaveSecretResult = { ok: false, encrypted: false };
     try {
-      encrypted = await saveAiApiKey(this.ctx, this.aiApiKey);
+      res = await saveAiApiKey(this.ctx, this.aiApiKey);
     } catch (e) {
       const be = e as BusinessError;
       hilog.warn(0x0C0F, TAG, 'save ai key failed %{public}s', `${be.code}: ${be.message}`);
-      encrypted = false;
     }
-    if (this.aiApiKey === '') {
-      this.toast('已清空 AI Key，将使用剪贴板模式');
-    } else if (encrypted) {
+    if (!res.ok) {
+      this.toast(this.aiApiKey === '' ? '清空 API Key 失败，请重试' : '保存 API Key 失败，请重试');
+      return;
+    }
+    if (this.aiBaseUrl === '') {
+      this.toast('已清空 AI 接口地址，将使用剪贴板模式');
+    } else if (this.aiApiKey === '') {
+      this.toast('AI 调参接口已保存（无 API Key，适用于本地/免鉴权接口）');
+    } else if (res.encrypted) {
       this.toast('AI 调参接口已保存（Key 已加密存储，仅本机）');
     } else {
       this.toast('AI 调参接口已保存（本机明文存储，未随 NAS 同步）');
@@ -499,10 +507,16 @@ struct Index {
     saved.img = this.repo.storeMediaRef(saved.img);
 
     if (isEdit && existing !== undefined) {
+      const cur: Bean | null = this.currentBean();
+      const profileChanged: boolean = (existing.defaultProfile || '') !== (saved.defaultProfile || '');
       this.doc.beans = this.doc.beans.map((x: Bean): Bean => x.id === saved.id ? saved : x);
       this.rememberBeanColor(draft.color);
       this.beanFormOpen = false;
       this.commitDoc(true, false);
+      if (cur !== null && cur.id === saved.id && profileChanged) {
+        this.editTargetShot = null;
+        this.brewLoadRev = this.brewLoadRev + 1;
+      }
       this.toast('咖啡豆档案已保存');
     } else {
       this.doc.beans = [...this.doc.beans, saved];
@@ -715,14 +729,6 @@ struct Index {
     this.toast(`已把这杯设为「${b.name}」的基线`);
   }
 
-  private handleSetTheme(name: string): void {
-    this.themeName = name;
-    this.doc.theme = name;
-    if (this.ctx !== null) {
-      syncSystemBarTheme(this.ctx, name);
-    }
-    this.commitDoc(false, false, false);
-  }
 
   private async handleExportBackup(): Promise<void> {
     if (this.ctx === null) {
@@ -756,6 +762,13 @@ struct Index {
   private knownProfileNames(): string[] {
     const seen: Set<string> = new Set<string>();
     const list: string[] = [];
+    this.machineProfileNames.forEach((name: string) => {
+      const raw: string = name.trim();
+      if (raw !== '' && !seen.has(raw)) {
+        seen.add(raw);
+        list.push(raw);
+      }
+    });
     this.doc.shots.forEach((s: Shot) => {
       const raw: string = shotProfileRaw(s);
       if (raw !== '' && !seen.has(raw)) {
@@ -983,6 +996,8 @@ struct Index {
       allBeans: this.doc.beans,
       modes: this.doc.modes,
       recentBeanColors: this.recentBeanColors,
+      knownProfiles: this.knownProfileNames(),
+      profileAliases: this.doc.profileAliases || {},
       getCurrentBean: (): Bean | null => this.currentBean(),
       storeMedia: (u: string): string => this.repo.storeMediaRef(u),
       onSaveDraft: (draft: BeanDraft) => this.handleSaveBeanDraft(draft),
@@ -1015,7 +1030,6 @@ struct Index {
       aiBaseUrl: $aiBaseUrl,
       aiApiKey: $aiApiKey,
       aiModel: $aiModel,
-      onSelectTheme: (n: string) => this.handleSetTheme(n),
       onSaveProfileAliases: (aliases: Record<string, string>) => {
         this.doc.profileAliases = sanitizeProfileAliases(aliases);
         this.commitDoc(false, false, false);
@@ -1150,36 +1164,42 @@ struct Index {
     .backgroundColor(this.t().card)
   }
 
-  // ---- 顶栏与导航 ----
+  // ---- 顶栏与导航（参考 Oliware 原型：细线分隔 + 香槟金选中条） ----
 
   @Builder
   header() {
     Row() {
-      Column() {
-        Text('萃志').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
+      Row({ space: 10 }) {
+        Text('萃志').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.t().ink).letterSpacing(0.8)
+        Row().width(1).height(14).backgroundColor(this.t().line)
         Row({ space: 5 }) {
-          Text('ESPRESSO LOG').fontSize(9).fontColor(this.t().faint).letterSpacing(1.2)
-          Text(`v${this.appVersionName}`).fontSize(9).fontColor(this.t().faint).opacity(0.8)
+          Text('ESPRESSO LOG').fontSize(10).fontColor(this.t().muted).letterSpacing(1.2)
+          Text(`v${this.appVersionName}`).fontSize(9.5).fontColor(this.t().faint)
         }
         .alignItems(VerticalAlign.Center)
       }
-      .alignItems(HorizontalAlign.Start)
+      .alignItems(VerticalAlign.Center)
       Blank()
-      Row({ space: 6 }) {
+      Row({ space: 8 }) {
         Text(this.syncLabel())
           .fontSize(11)
           .fontColor(this.syncing ? this.t().warn : (this.syncMsg === '已同步' ? this.t().ok : this.t().muted))
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .backgroundColor(this.t().soft)
-          .borderRadius(10)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .backgroundColor(this.syncMsg === '已同步' ? this.t().okbg : this.t().field)
+          .border({ width: 1, color: this.syncMsg === '已同步' ? this.t().okline : this.t().line })
+          .borderRadius(16)
           .onClick(() => this.doSync(true))
-        Text('◐')
-          .fontSize(20).fontColor(this.t().muted).padding(6)
+        Text('⚙')
+          .fontSize(19).fontColor(this.t().muted)
+          .width(34).height(34).textAlign(TextAlign.Center)
+          .backgroundColor(this.t().field)
+          .border({ width: 1, color: this.t().line })
+          .borderRadius(17)
           .onClick(() => { this.settingsOpen = true; })
       }
     }
     .width('100%')
-    .padding({ left: this.isWide() ? 22 : 14, right: this.isWide() ? 18 : 10, top: 8, bottom: 8 })
+    .padding({ left: this.isWide() ? 22 : 16, right: this.isWide() ? 18 : 14, top: 10, bottom: 10 })
     .backgroundColor(this.t().screen)
     .border({ width: { bottom: 1 }, color: this.t().line })
   }
@@ -1187,36 +1207,40 @@ struct Index {
   @Builder
   navRail() {
     Column() {
-      Text('萃').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
-        .width(52).height(52).textAlign(TextAlign.Center)
+      Text('萃').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
+        .width(34).height(34).textAlign(TextAlign.Center)
         .borderRadius(17).backgroundColor(this.t().soft)
-        .margin({ top: 10, bottom: 18 })
+        .border({ width: 1, color: this.t().line })
+        .margin({ top: 10, bottom: 14 })
       this.railItem(0, '✎', '记一杯')
       this.railItem(1, '◉', '豆仓')
       this.railItem(2, '☰', '记录')
       this.railItem(3, '▤', '看板')
       Blank()
-      Text('◐').fontSize(20).fontColor(this.t().muted)
-        .width(56).height(56).textAlign(TextAlign.Center).borderRadius(16)
+      Text('⚙').fontSize(16).fontColor(this.t().muted)
+        .width(34).height(34).textAlign(TextAlign.Center).borderRadius(17)
+        .backgroundColor(this.t().field)
+        .border({ width: 1, color: this.t().line })
         .onClick(() => { this.settingsOpen = true; })
-        .margin({ bottom: 12 })
+        .margin({ bottom: 10 })
     }
-    .width(92).height('100%')
+    .width(56).height('100%')
     .alignItems(HorizontalAlign.Center)
-    .padding({ top: 4, bottom: 8 })
+    .padding({ top: 4, bottom: 6 })
     .backgroundColor(this.t().screen)
     .border({ width: { right: 1 }, color: this.t().line })
   }
 
   @Builder
   railItem(idx: number, icon: string, label: string) {
-    Column({ space: 3 }) {
-      Text(icon).fontSize(18).fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
-      Text(label).fontSize(10.5).fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
+    Column({ space: 2 }) {
+      Text(icon).fontSize(15).fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
+      Text(label).fontSize(9.5).fontWeight(this.tab === idx ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
     }
-    .width(68).height(64).justifyContent(FlexAlign.Center).borderRadius(18)
+    .width(44).height(46).justifyContent(FlexAlign.Center).borderRadius(14)
     .backgroundColor(this.tab === idx ? this.t().brand : Color.Transparent)
-    .margin({ bottom: 6 })
+    .margin({ bottom: 5 })
     .onClick(() => { this.tab = idx; })
   }
 
@@ -1228,7 +1252,7 @@ struct Index {
       this.tabItem(2, '☰', '记录')
       this.tabItem(3, '▤', '看板')
     }
-    .width('100%').height(56)
+    .width('100%').height(58)
     .backgroundColor(this.t().screen)
     .border({ width: { top: 1 }, color: this.t().line })
   }
@@ -1236,10 +1260,16 @@ struct Index {
   @Builder
   tabItem(idx: number, icon: string, label: string) {
     Column() {
-      Text(icon).fontSize(17).fontColor(this.tab === idx ? this.t().brand : this.t().faint)
-      Text(label).fontSize(10.5).fontColor(this.tab === idx ? this.t().brand : this.t().faint).margin({ top: 2 })
+      Row()
+        .width(24).height(2.5).borderRadius(2)
+        .backgroundColor(this.tab === idx ? this.t().brand : Color.Transparent)
+        .margin({ bottom: 5 })
+      Text(icon).fontSize(16).fontColor(this.tab === idx ? this.t().brand : this.t().faint)
+      Text(label).fontSize(10.5).fontWeight(this.tab === idx ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.tab === idx ? this.t().ink : this.t().faint).margin({ top: 2 })
     }
-    .layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
+    .layoutWeight(1).height('100%').justifyContent(FlexAlign.Start)
+    .padding({ top: 0, bottom: 6 })
     .onClick(() => { this.tab = idx; })
   }
 
@@ -1262,6 +1292,8 @@ struct Index {
           currentBeanImg: this.currentBean() !== null ? (this.currentBean() as Bean).img : '',
           currentBeanShotCount: this.currentBean() !== null
             ? (this.analytics.shotsByBean.get((this.currentBean() as Bean).id) || []).length : 0,
+          currentBeanDefaultProfile: this.currentBean() !== null
+            ? ((this.currentBean() as Bean).defaultProfile || '') : '',
           presetId: this.doc.presetId,
           cmpBase: this.doc.cmpBase,
           espressoName: this.doc.machine.espresso,
@@ -1306,6 +1338,11 @@ struct Index {
             }
           },
           onSaveShot: (shot: Shot, isNew: boolean) => this.handleSaveShot(shot, isNew),
+          onMachineProfilesLoaded: (profiles: OliwareProfileItem[]) => {
+            this.machineProfileNames = profiles
+              .map((p: OliwareProfileItem): string => p.name.trim())
+              .filter((n: string): boolean => n !== '');
+          },
           onPreviewPhoto: (uri: string) => { this.previewPhotoUri = uri; },
           onToast: (m: string) => this.toast(m)
         })
@@ -1447,7 +1484,7 @@ struct Index {
               this.pageContent()
             }
             .width('100%')
-            .constraintSize({ maxWidth: 1180 })
+            .constraintSize({ maxWidth: 1240 })
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Center)
           }

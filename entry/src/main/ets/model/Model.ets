@@ -91,6 +91,8 @@ export interface Bean {
   favorite?: boolean;
   cardColor?: string;
   cardStyle?: string;
+  /** 默认关联的咖啡机萃取方案名（原始机内名），选豆时自动带入并尝试切机 */
+  defaultProfile?: string;
   /** 同款复购历史批次（可选；仅在登记复购后存在，旧档案无此字段）。 */
   batches?: BeanBatch[];
 }
@@ -167,6 +169,33 @@ export interface ScreenProfile {
   status: string;
   samples: ScreenSample[];
   extractedAt: string;
+}
+
+/** 咖啡机方案的单个分段步骤（来自 GET /api/profiles 的 c: [[tgt_x10, dur_s, ramp_s], ...]）。 */
+export interface OliwareProfileStep {
+  /** 目标压力（bar）或目标流速（ml/s），已从 tgt_x10 / 10 还原 */
+  target: number;
+  /** 持续秒数 */
+  durSec: number;
+  /** 缓升秒数 */
+  rampSec: number;
+}
+
+/** 咖啡机内萃取方案定义（来自 GET /api/profiles）。 */
+export interface OliwareProfileItem {
+  idx: number;
+  name: string;
+  active: boolean;
+  /** 控制模式：0=压力（bar），1=流量（ml/s） */
+  mode: number;
+  /** 目标冲煮水温 °C（0 表示未设） */
+  targetTemp: number;
+  /** 目标液重 g（0 表示未设） */
+  targetWeight: number;
+  /** 预浸泡秒数（0 表示关闭） */
+  preinfSec: number;
+  /** 分段步骤列表 */
+  steps: OliwareProfileStep[];
 }
 
 /** 对比用的最小参数集：可来自一杯记录，也可来自基线快照。 */
@@ -434,84 +463,33 @@ export const PRESETS: PresetTable = {
   }
 };
 
-export const THEME_NAMES: string[] = ['obsidian', 'classic', 'dark', 'warm', 'graphite', 'rose', 'amber'];
-export const THEME_LABELS: string[] = ['曜石金', '经典蓝', '深墨', '暖白', '石墨', '粉系', '橙系'];
-
-export interface ThemeTable {
-  obsidian: Theme;
-  classic: Theme;
-  dark: Theme;
-  warm: Theme;
-  graphite: Theme;
-  rose: Theme;
-  amber: Theme;
-}
-
-export const THEMES: ThemeTable = {
-  obsidian: {
-    brand: '#dbbb7d', brand2: '#e3c68d', onBrand: '#171309', coffee: '#86d7f5', bg: '#000000', screen: '#0c0c0b',
-    card: '#141413', line: '#272726', ink: '#f0ede6', muted: '#999995', faint: '#6d6c68',
-    ok: '#8ad6bb', warn: '#ee9b7b', danger: '#f87171', field: '#121211', soft: '#1c1c1b',
-    chip: '#191918', okbg: '#102218', okline: '#235737', warnbg: '#29160d', warnline: '#7c3a1a'
-  },
-  classic: {
-    brand: '#1f3a5f', brand2: '#2c5282', onBrand: '#ffffff', coffee: '#8a5a3b', bg: '#eef1f5', screen: '#f7f8fa',
-    card: '#ffffff', line: '#dfe4ea', ink: '#1b2733', muted: '#66707d', faint: '#929ba6',
-    ok: '#2f7d5b', warn: '#b0631a', danger: '#b4453f', field: '#f4f6f8', soft: '#f7f9fb',
-    chip: '#f0f2f5', okbg: '#eef7f1', okline: '#cfe6d8', warnbg: '#fff6ea', warnline: '#f0dcbf'
-  },
-  dark: {
-    brand: '#5c8fc4', brand2: '#6fa0d4', onBrand: '#ffffff', coffee: '#d3a077', bg: '#141a21', screen: '#1b232c',
-    card: '#232d38', line: '#34404e', ink: '#e6ebf0', muted: '#aab5c1', faint: '#7d8a97',
-    ok: '#5cbf8f', warn: '#d9a24a', danger: '#d97b74', field: '#2b3642', soft: '#242f3b',
-    chip: '#2b3642', okbg: '#213a30', okline: '#33584a', warnbg: '#3d3120', warnline: '#5c4826'
-  },
-  warm: {
-    brand: '#6d5a45', brand2: '#8a7358', onBrand: '#ffffff', coffee: '#a07450', bg: '#f5f1ea', screen: '#faf7f1',
-    card: '#fffdf9', line: '#e7dfd2', ink: '#3a332a', muted: '#7d7466', faint: '#a9a091',
-    ok: '#5c8a6a', warn: '#b8823a', danger: '#b45a52', field: '#f2ede4', soft: '#faf6ef',
-    chip: '#f0ebe1', okbg: '#eef4ea', okline: '#d3e2cd', warnbg: '#faf0dd', warnline: '#ecd5a8'
-  },
-  graphite: {
-    brand: '#37474f', brand2: '#4a5c66', onBrand: '#ffffff', coffee: '#7d8a6f', bg: '#e8ebed', screen: '#f2f4f5',
-    card: '#ffffff', line: '#d5dadd', ink: '#263238', muted: '#60707a', faint: '#9aa5ac',
-    ok: '#4e8065', warn: '#9d7533', danger: '#a94f49', field: '#eef1f2', soft: '#f5f7f8',
-    chip: '#ebedef', okbg: '#ecf3ef', okline: '#c9dbd0', warnbg: '#f8f1e4', warnline: '#e5d3b2'
-  },
-  rose: {
-    brand: '#9c4a63', brand2: '#b45c76', onBrand: '#ffffff', coffee: '#a8616f', bg: '#f7eef1', screen: '#fcf6f8',
-    card: '#ffffff', line: '#edd9e0', ink: '#3d2b31', muted: '#8a7078', faint: '#b49aa2',
-    ok: '#5a9c78', warn: '#b8823a', danger: '#b4455f', field: '#f9f0f3', soft: '#fdf8fa',
-    chip: '#f7ecf0', okbg: '#eef6f0', okline: '#cfe4d5', warnbg: '#fbf1e2', warnline: '#ecd6b4'
-  },
-  amber: {
-    brand: '#a85a1e', brand2: '#c06f28', onBrand: '#ffffff', coffee: '#a86a35', bg: '#faf1e8', screen: '#fdf8f2',
-    card: '#ffffff', line: '#efdfcb', ink: '#3a2e22', muted: '#85725e', faint: '#b1a08c',
-    ok: '#5c8a5e', warn: '#b0631a', danger: '#a94b3f', field: '#f8f1e8', soft: '#fdf8f2',
-    chip: '#f6ecdf', okbg: '#eef5ec', okline: '#cfdfc9', warnbg: '#fbf0df', warnline: '#ecd1a8'
-  }
+/** 统一暖白编辑风（参考 Oliware 原型：暖雪花石膏浅底 + 香槟金主色 + 冰蓝流速强调）。 */
+export const APP_THEME: Theme = {
+  brand: '#B6873C',
+  brand2: '#C89B4F',
+  onBrand: '#FFFFFF',
+  coffee: '#2684AB',
+  bg: '#F4F1EA',
+  screen: '#FBF9F5',
+  card: '#FFFFFF',
+  line: '#E6E0D5',
+  ink: '#1F1C18',
+  muted: '#6E685F',
+  faint: '#9C958B',
+  ok: '#2D7F62',
+  warn: '#C26B35',
+  danger: '#C04842',
+  field: '#F3EFE7',
+  soft: '#F6EFE2',
+  chip: '#EFECE5',
+  okbg: '#EBF6F1',
+  okline: '#C2E3D4',
+  warnbg: '#FDF2EA',
+  warnline: '#F0D1BA'
 };
 
-export function themeOf(name: string): Theme {
-  if (name === 'classic') {
-    return THEMES.classic;
-  }
-  if (name === 'dark') {
-    return THEMES.dark;
-  }
-  if (name === 'warm') {
-    return THEMES.warm;
-  }
-  if (name === 'graphite') {
-    return THEMES.graphite;
-  }
-  if (name === 'rose') {
-    return THEMES.rose;
-  }
-  if (name === 'amber') {
-    return THEMES.amber;
-  }
-  return THEMES.obsidian;
+export function themeOf(_name?: string): Theme {
+  return APP_THEME;
 }
 
 export function sensorOf(s: Sensory | null, key: string): number {

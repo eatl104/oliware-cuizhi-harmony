@@ -256,9 +256,6 @@ export struct ScreenProfileSection {
     return themeOf(this.themeName);
   }
 
-  private isObsidian(): boolean {
-    return this.themeName === 'obsidian';
-  }
 
   private durationMs(): number {
     let base: number = Math.max(1000, Math.round(this.profile.duration * 1000));
@@ -633,85 +630,85 @@ export struct ScreenProfileSection {
   chartStage(w: number, h: number, isFull: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
       // 水平参考网格线（25% / 50% / 75%）
-      Row().width(w).height(0.8).backgroundColor('#203047').position({ x: 0, y: Math.round(22 + (h - 32) * 0.25) })
-      Row().width(w).height(0.8).backgroundColor('#203047').position({ x: 0, y: Math.round(22 + (h - 32) * 0.5) })
-      Row().width(w).height(0.8).backgroundColor('#203047').position({ x: 0, y: Math.round(22 + (h - 32) * 0.75) })
+      Row().width(w).height(0.8).backgroundColor('#E6E0D5').position({ x: 0, y: Math.round(22 + (h - 32) * 0.25) })
+      Row().width(w).height(0.8).backgroundColor('#E6E0D5').position({ x: 0, y: Math.round(22 + (h - 32) * 0.5) })
+      Row().width(w).height(0.8).backgroundColor('#E6E0D5').position({ x: 0, y: Math.round(22 + (h - 32) * 0.75) })
 
       // 预浸淡绿背景带
       if (this.preinfSecVal() > 0) {
         Row()
           .width(Math.max(8, Math.min(w, (this.preinfSecVal() * 1000 / this.durationMs()) * w)))
           .height(h)
-          .backgroundColor('#183FD07A')
-          .border({ width: { right: 1 }, color: '#453FD07A' })
-          .borderRadius({ topLeft: 10, bottomLeft: 10 })
+          .backgroundColor('#1A2D7F62')
+          .border({ width: { right: 1 }, color: '#452D7F62' })
+          .borderRadius({ topLeft: 12, bottomLeft: 12 })
       }
 
-      // Gaggimate 风格阶段竖线 + 顶部胶囊标签（预浸 / 主萃 / 首滴 / 峰值 / 通道 / 分段）
+      // 阶段竖线 + 顶部胶囊标签（预浸 / 主萃 / 首滴 / 峰值 / 通道 / 分段）
       ForEach(this.targetPlan.markers, (m: PhaseMarker) => {
         Row()
           .width(1).height(h - 18)
           .backgroundColor(m.color)
-          .opacity(0.45)
+          .opacity(0.42)
           .position({ x: this.xOfMs(m.ms, w), y: 18 })
         Text(m.label)
           .fontSize(isFull ? 9.5 : 8.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#F8FAFC')
-          .backgroundColor('#1E293B')
+          .fontColor('#1F1C18')
+          .backgroundColor('#FFFFFF')
           .border({ width: 0.8, color: m.color })
-          .borderRadius(4)
-          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+          .borderRadius(6)
+          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
           .position({ x: this.pillX(m.ms, w), y: 3 })
       }, (m: PhaseMarker) => `mk-${m.ms}-${m.label}-${w}`)
 
       // 左轴：紧凑温度刻度（若无温度则显示压力 bar）
       if (this.hasTemp() || this.targetPlan.targetTemp > 0) {
-        Text(`${this.tempBounds()[1]}°`).fontSize(9).fontColor('#D99E34')
+        Text(`${this.tempBounds()[1]}°`).fontSize(9).fontColor('#B8741E')
           .position({ x: 5, y: 20 })
-        Text(`${Math.round((this.tempBounds()[0] + this.tempBounds()[1]) / 2)}°`).fontSize(9).fontColor('#D99E34')
+        Text(`${Math.round((this.tempBounds()[0] + this.tempBounds()[1]) / 2)}°`).fontSize(9).fontColor('#B8741E')
           .position({ x: 5, y: Math.round(22 + (h - 32) * 0.5) - 6 })
-        Text(`${this.tempBounds()[0]}°`).fontSize(9).fontColor('#D99E34')
+        Text(`${this.tempBounds()[0]}°`).fontSize(9).fontColor('#B8741E')
           .position({ x: 5, y: h - 18 })
       } else {
-        Text(`${Math.round(this.pScaleMax() * 0.75)}b`).fontSize(9).fontColor('#A86B66')
+        Text(`${Math.round(this.pScaleMax() * 0.75)}b`).fontSize(9).fontColor('#9E7432')
           .position({ x: 5, y: Math.round(22 + (h - 32) * 0.25) - 6 })
-        Text(`${Math.round(this.pScaleMax() * 0.5)}b`).fontSize(9).fontColor('#A86B66')
+        Text(`${Math.round(this.pScaleMax() * 0.5)}b`).fontSize(9).fontColor('#9E7432')
           .position({ x: 5, y: Math.round(22 + (h - 32) * 0.5) - 6 })
-        Text(`${Math.round(this.pScaleMax() * 0.25)}b`).fontSize(9).fontColor('#A86B66')
+        Text(`${Math.round(this.pScaleMax() * 0.25)}b`).fontSize(9).fontColor('#9E7432')
           .position({ x: 5, y: Math.round(22 + (h - 32) * 0.75) - 6 })
       }
 
       // 右轴：压力 bar（+ 全屏或有液重时同时标液重 g）
-      Text(`${this.pScaleMax()}b`).fontSize(9).fontColor('#9C6560')
+      Text(`${this.pScaleMax()}b`).fontSize(9).fontColor('#9E7432')
         .position({ x: w - (isFull && this.hasWeight() ? 54 : 26), y: 20 })
-      Text(`${Math.round(this.pScaleMax() * 0.5)}b`).fontSize(9).fontColor('#9C6560')
+      Text(`${Math.round(this.pScaleMax() * 0.5)}b`).fontSize(9).fontColor('#9E7432')
         .position({ x: w - (isFull && this.hasWeight() ? 54 : 26), y: Math.round(22 + (h - 32) * 0.5) - 6 })
       if (isFull && this.hasWeight()) {
-        Text(`${this.wScaleMax()}g`).fontSize(9).fontColor('#4ADE80').position({ x: w - 26, y: 20 })
-        Text(`${Math.round(this.wScaleMax() * 0.5)}g`).fontSize(9).fontColor('#4ADE80')
+        Text(`${this.wScaleMax()}g`).fontSize(9).fontColor('#2D7F62').position({ x: w - 26, y: 20 })
+        Text(`${Math.round(this.wScaleMax() * 0.5)}g`).fontSize(9).fontColor('#2D7F62')
           .position({ x: w - 26, y: Math.round(22 + (h - 32) * 0.5) - 6 })
       }
 
-      // 目标温度水平虚线（仿 Gaggimate）
+      // 目标温度水平虚线
       if (this.showTargets && this.showTemp && this.targetPlan.targetTemp > 0) {
         Polyline({ width: w, height: h })
           .points([[6, this.targetTempY(h)], [w - 6, this.targetTempY(h)]])
-          .stroke('#99F5B942').strokeWidth(1.2).strokeDashArray([4, 3]).fillOpacity(0)
+          .stroke('#99D4882A').strokeWidth(1.2).strokeDashArray([4, 3]).fillOpacity(0)
       }
 
-      // 实际压力下方柔和填充阴影（仿 Gaggimate 面积层次）
+      // 实际压力下方柔和香槟金面积填充
       if (this.profile.hasPressure && this.showPressure && this.profile.samples.length >= 2) {
         Polygon({ width: w, height: h })
           .points(this.pressureAreaPoints(w, h))
-          .fill('#1CFF6B5B')
+          .fill('#1EB6873C')
       }
 
       // 目标压力虚线（来自 .bin pdl_cdbar 或 App 分段/恒压设定）
       if (this.showTargets && this.showPressure && this.targetPlan.pressurePoints.length >= 2) {
         Polyline({ width: w, height: h })
           .points(this.targetPressurePoints(w, h))
-          .stroke('#B8FFA49A').strokeWidth(1.5).strokeDashArray([5, 3]).fillOpacity(0)
+          .stroke('#B8B6873C').strokeWidth(1.5).strokeDashArray([5, 3]).fillOpacity(0)
       }
 
       // 对比杯半透明虚线层（压力 + 泵流速）
@@ -719,52 +716,52 @@ export struct ScreenProfileSection {
         if (this.showPressure) {
           Polyline({ width: w, height: h })
             .points(this.compareChartPoints(w, h, 'pressure'))
-            .stroke('#77FF6B5B').strokeWidth(1.5).strokeDashArray([5, 4]).fillOpacity(0)
+            .stroke('#77B6873C').strokeWidth(1.5).strokeDashArray([5, 4]).fillOpacity(0)
         }
         if (this.showFlow) {
           Polyline({ width: w, height: h })
             .points(this.compareChartPoints(w, h, 'flow'))
-            .stroke('#774DA6FF').strokeWidth(1.3).strokeDashArray([5, 4]).fillOpacity(0)
+            .stroke('#772684AB').strokeWidth(1.3).strokeDashArray([5, 4]).fillOpacity(0)
         }
       }
 
-      // 主曲线层（压力带柔和发光外描边）
+      // 主曲线层（香槟金压力 + 冰蓝泵流 + 翠绿液重 + 琥珀温度）
       if (this.profile.hasPressure && this.showPressure) {
         Polyline({ width: w, height: h })
           .points(this.chartPoints(w, h, 'pressure'))
-          .stroke('#38FF6B5B').strokeWidth(4.5).fillOpacity(0)
+          .stroke('#2EB6873C').strokeWidth(4.2).fillOpacity(0)
         Polyline({ width: w, height: h })
           .points(this.chartPoints(w, h, 'pressure'))
-          .stroke('#FF6B5B').strokeWidth(2.1).fillOpacity(0)
+          .stroke('#B6873C').strokeWidth(2.2).fillOpacity(0)
       }
       if (this.profile.hasFlow && this.showFlow) {
         Polyline({ width: w, height: h })
           .points(this.chartPoints(w, h, 'flow'))
-          .stroke('#4DA6FF').strokeWidth(1.9).fillOpacity(0)
+          .stroke('#2684AB').strokeWidth(1.9).fillOpacity(0)
       }
       if (this.hasWeight() && this.showWeight) {
         Polyline({ width: w, height: h })
           .points(this.chartPoints(w, h, 'weight'))
-          .stroke('#3FD07A').strokeWidth(1.8).fillOpacity(0)
+          .stroke('#2D7F62').strokeWidth(1.8).fillOpacity(0)
       }
       if (this.hasTemp() && this.showTemp) {
         Polyline({ width: w, height: h })
           .points(this.chartPoints(w, h, 'temp'))
-          .stroke('#F5B942').strokeWidth(1.5).fillOpacity(0)
+          .stroke('#D4882A').strokeWidth(1.5).fillOpacity(0)
       }
       if (this.curveStats.hasLiquidFlow && this.showLiquidFlow) {
         Polyline({ width: w, height: h })
           .points(this.derivedChartPoints(w, h, 'liquidFlow'))
-          .stroke('#22D3EE').strokeWidth(1.7).strokeDashArray([4, 3]).fillOpacity(0)
+          .stroke('#0E9AA7').strokeWidth(1.7).strokeDashArray([4, 3]).fillOpacity(0)
       }
       if (this.curveStats.hasResistance && this.showResistance) {
         Polyline({ width: w, height: h })
           .points(this.derivedChartPoints(w, h, 'resistance'))
-          .stroke('#E879F9').strokeWidth(1.6).fillOpacity(0)
+          .stroke('#9B59B6').strokeWidth(1.6).fillOpacity(0)
         if (this.curveStats.channelingMs >= 0) {
           Row()
             .width(8).height(8).borderRadius(4)
-            .backgroundColor('#FB923C')
+            .backgroundColor('#C26B35')
             .border({ width: 1.5, color: '#FFFFFF' })
             .position({
               x: this.xOfMs(this.curveStats.channelingMs, w) - 4,
@@ -777,28 +774,28 @@ export struct ScreenProfileSection {
       if (this.scrubMs >= 0) {
         Row()
           .width(1.2).height(h)
-          .backgroundColor('#94A3B8')
-          .opacity(0.75)
+          .backgroundColor('#6E685F')
+          .opacity(0.6)
           .position({ x: this.cursorX(w), y: 0 })
 
         if (this.profile.hasPressure && this.showPressure) {
           Row()
             .width(7).height(7).borderRadius(4)
-            .backgroundColor('#FF6B5B')
+            .backgroundColor('#B6873C')
             .border({ width: 1.5, color: '#FFFFFF' })
             .position({ x: this.cursorX(w) - 3.5, y: this.cursorY(h, 'pressure') - 3.5 })
         }
         if (this.profile.hasFlow && this.showFlow) {
           Row()
             .width(6).height(6).borderRadius(3)
-            .backgroundColor('#4DA6FF')
+            .backgroundColor('#2684AB')
             .border({ width: 1.2, color: '#FFFFFF' })
             .position({ x: this.cursorX(w) - 3, y: this.cursorY(h, 'flow') - 3 })
         }
         if (this.hasWeight() && this.showWeight) {
           Row()
             .width(6).height(6).borderRadius(3)
-            .backgroundColor('#3FD07A')
+            .backgroundColor('#2D7F62')
             .border({ width: 1.2, color: '#FFFFFF' })
             .position({ x: this.cursorX(w) - 3, y: this.cursorY(h, 'weight') - 3 })
         }
@@ -806,111 +803,111 @@ export struct ScreenProfileSection {
     }
     .width(w)
     .height(h)
-    .backgroundColor(this.isObsidian() ? '#0C0C0B' : '#0F1722')
-    .border({ width: 1, color: this.isObsidian() ? '#272726' : '#223248' })
-    .borderRadius(10)
+    .backgroundColor(this.t().field)
+    .border({ width: 1, color: this.t().line })
+    .borderRadius(12)
   }
 
   @Builder
   legendPills() {
     Flex({ wrap: FlexWrap.Wrap }) {
       Row({ space: 4 }) {
-        Row().width(7).height(7).borderRadius(4).backgroundColor(this.showPressure ? '#FF6B5B' : '#506074')
-        Text('压力').fontSize(10.5).fontColor(this.showPressure ? '#DCE6F2' : '#64768C')
+        Row().width(7).height(7).borderRadius(4).backgroundColor(this.showPressure ? '#B6873C' : '#C7C0B5')
+        Text('压力').fontSize(10.5).fontColor(this.showPressure ? this.t().ink : this.t().faint)
       }
-      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
       .margin({ right: 6, bottom: 6 })
-      .backgroundColor(this.showPressure ? '#1E2C40' : '#131C29')
-      .border({ width: 1, color: this.showPressure ? '#314766' : '#1E2B3D' })
-      .borderRadius(12)
+      .backgroundColor(this.showPressure ? this.t().soft : this.t().field)
+      .border({ width: 1, color: this.showPressure ? '#D9C398' : this.t().line })
+      .borderRadius(14)
       .onClick(() => { this.showPressure = !this.showPressure; })
 
       if (this.hasTargets()) {
         Row({ space: 4 }) {
-          Row().width(9).height(2).backgroundColor(this.showTargets ? '#FFA49A' : '#506074')
-          Text('目标线').fontSize(10.5).fontColor(this.showTargets ? '#FFE4E0' : '#64768C')
+          Row().width(9).height(2).backgroundColor(this.showTargets ? '#B6873C' : '#C7C0B5')
+          Text('目标线').fontSize(10.5).fontColor(this.showTargets ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
-        .backgroundColor(this.showTargets ? '#2A212B' : '#131C29')
-        .border({ width: 1, color: this.showTargets ? '#6B4249' : '#1E2B3D' })
-        .borderRadius(12)
+        .backgroundColor(this.showTargets ? this.t().soft : this.t().field)
+        .border({ width: 1, color: this.showTargets ? '#D9C398' : this.t().line })
+        .borderRadius(14)
         .onClick(() => { this.showTargets = !this.showTargets; })
       }
 
       Row({ space: 4 }) {
-        Row().width(7).height(7).borderRadius(4).backgroundColor(this.showFlow ? '#4DA6FF' : '#506074')
-        Text('泵流').fontSize(10.5).fontColor(this.showFlow ? '#DCE6F2' : '#64768C')
+        Row().width(7).height(7).borderRadius(4).backgroundColor(this.showFlow ? '#2684AB' : '#C7C0B5')
+        Text('泵流').fontSize(10.5).fontColor(this.showFlow ? this.t().ink : this.t().faint)
       }
-      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
       .margin({ right: 6, bottom: 6 })
-      .backgroundColor(this.showFlow ? '#1E2C40' : '#131C29')
-      .border({ width: 1, color: this.showFlow ? '#314766' : '#1E2B3D' })
-      .borderRadius(12)
+      .backgroundColor(this.showFlow ? '#EBF5FA' : this.t().field)
+      .border({ width: 1, color: this.showFlow ? '#B7D9E8' : this.t().line })
+      .borderRadius(14)
       .onClick(() => { this.showFlow = !this.showFlow; })
 
       if (this.hasWeight()) {
         Row({ space: 4 }) {
-          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showWeight ? '#3FD07A' : '#506074')
-          Text('液重').fontSize(10.5).fontColor(this.showWeight ? '#DCE6F2' : '#64768C')
+          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showWeight ? '#2D7F62' : '#C7C0B5')
+          Text('液重').fontSize(10.5).fontColor(this.showWeight ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
-        .backgroundColor(this.showWeight ? '#1E2C40' : '#131C29')
-        .border({ width: 1, color: this.showWeight ? '#314766' : '#1E2B3D' })
-        .borderRadius(12)
+        .backgroundColor(this.showWeight ? this.t().okbg : this.t().field)
+        .border({ width: 1, color: this.showWeight ? this.t().okline : this.t().line })
+        .borderRadius(14)
         .onClick(() => { this.showWeight = !this.showWeight; })
       }
 
       if (this.curveStats.hasLiquidFlow) {
         Row({ space: 4 }) {
-          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showLiquidFlow ? '#22D3EE' : '#506074')
-          Text('液流 g/s').fontSize(10.5).fontColor(this.showLiquidFlow ? '#DCE6F2' : '#64768C')
+          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showLiquidFlow ? '#0E9AA7' : '#C7C0B5')
+          Text('液流 g/s').fontSize(10.5).fontColor(this.showLiquidFlow ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
-        .backgroundColor(this.showLiquidFlow ? '#1E2C40' : '#131C29')
-        .border({ width: 1, color: this.showLiquidFlow ? '#314766' : '#1E2B3D' })
-        .borderRadius(12)
+        .backgroundColor(this.showLiquidFlow ? '#EAF7F8' : this.t().field)
+        .border({ width: 1, color: this.showLiquidFlow ? '#B5DFE3' : this.t().line })
+        .borderRadius(14)
         .onClick(() => { this.showLiquidFlow = !this.showLiquidFlow; })
       }
 
       if (this.curveStats.hasResistance) {
         Row({ space: 4 }) {
-          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showResistance ? '#E879F9' : '#506074')
-          Text('阻力 P/F²').fontSize(10.5).fontColor(this.showResistance ? '#DCE6F2' : '#64768C')
+          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showResistance ? '#9B59B6' : '#C7C0B5')
+          Text('阻力 P/F²').fontSize(10.5).fontColor(this.showResistance ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
-        .backgroundColor(this.showResistance ? '#1E2C40' : '#131C29')
-        .border({ width: 1, color: this.showResistance ? '#314766' : '#1E2B3D' })
-        .borderRadius(12)
+        .backgroundColor(this.showResistance ? '#F5EFF8' : this.t().field)
+        .border({ width: 1, color: this.showResistance ? '#D8C2E3' : this.t().line })
+        .borderRadius(14)
         .onClick(() => { this.showResistance = !this.showResistance; })
       }
 
       if (this.hasTemp()) {
         Row({ space: 4 }) {
-          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showTemp ? '#F5B942' : '#506074')
-          Text('温度').fontSize(10.5).fontColor(this.showTemp ? '#DCE6F2' : '#64768C')
+          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showTemp ? '#D4882A' : '#C7C0B5')
+          Text('温度').fontSize(10.5).fontColor(this.showTemp ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
-        .backgroundColor(this.showTemp ? '#1E2C40' : '#131C29')
-        .border({ width: 1, color: this.showTemp ? '#314766' : '#1E2B3D' })
-        .borderRadius(12)
+        .backgroundColor(this.showTemp ? this.t().warnbg : this.t().field)
+        .border({ width: 1, color: this.showTemp ? this.t().warnline : this.t().line })
+        .borderRadius(14)
         .onClick(() => { this.showTemp = !this.showTemp; })
       }
 
       if (this.compareProfile !== null && this.compareProfile.samples.length >= 2) {
         Row({ space: 4 }) {
-          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showCompare ? '#A78BFA' : '#506074')
-          Text(`叠图·${this.compareLabel || '上一杯'}`).fontSize(10.5).fontColor(this.showCompare ? '#EDE9FE' : '#64768C')
+          Row().width(7).height(7).borderRadius(4).backgroundColor(this.showCompare ? '#7C5CBF' : '#C7C0B5')
+          Text(`叠图·${this.compareLabel || '上一杯'}`).fontSize(10.5).fontColor(this.showCompare ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
-        .backgroundColor(this.showCompare ? '#2B2246' : '#131C29')
-        .border({ width: 1, color: this.showCompare ? '#6D52B3' : '#1E2B3D' })
-        .borderRadius(12)
+        .backgroundColor(this.showCompare ? '#F2EEFA' : this.t().field)
+        .border({ width: 1, color: this.showCompare ? '#D0C2EA' : this.t().line })
+        .borderRadius(14)
         .onClick(() => { this.showCompare = !this.showCompare; })
       }
     }
@@ -923,72 +920,74 @@ export struct ScreenProfileSection {
       Row() {
         Column({ space: 2 }) {
           Text(this.profile.mode || '萃取曲线深度分析')
-            .fontSize(16).fontWeight(FontWeight.Bold).fontColor('#F8FAFC')
+            .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
           Text(`${this.profile.duration}s · 峰压 ${this.profile.pressureMax.toFixed(1)} bar${this.hasWeight() ? ` · 液重 ${this.weightPeak().toFixed(1)} g` : ''}${this.targetPlan.targetTemp > 0 ? ` · 目标 ${this.targetPlan.targetTemp}°C` : ''}`)
-            .fontSize(11.5).fontColor('#94A3B8')
+            .fontSize(11.5).fontColor(this.t().muted)
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
         Button('关闭')
-          .height(32).fontSize(12).fontColor('#E2E8F0')
-          .backgroundColor('#1E293B').border({ width: 1, color: '#334155' }).borderRadius(16)
+          .height(32).fontSize(12).fontColor(this.t().ink)
+          .backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(16)
           .padding({ left: 14, right: 14 })
           .onClick(() => { this.fullScreen = false; })
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 10 })
+      .backgroundColor(this.t().screen)
+      .border({ width: { bottom: 1 }, color: this.t().line })
 
       Scroll() {
         Column() {
           this.chartStage(this.fullChartWidth, 260, true)
 
           Row() {
-            Text('0s').fontSize(10.5).fontColor('#6F8299')
+            Text('0s').fontSize(10.5).fontColor(this.t().faint)
             Blank()
-            Text(`${(this.durationMs() / 4000).toFixed(1)}s`).fontSize(10.5).fontColor('#6F8299')
+            Text(`${(this.durationMs() / 4000).toFixed(1)}s`).fontSize(10.5).fontColor(this.t().faint)
             Blank()
-            Text(`${(this.durationMs() / 2000).toFixed(1)}s`).fontSize(10.5).fontColor('#6F8299')
+            Text(`${(this.durationMs() / 2000).toFixed(1)}s`).fontSize(10.5).fontColor(this.t().faint)
             Blank()
-            Text(`${(this.durationMs() * 3 / 4000).toFixed(1)}s`).fontSize(10.5).fontColor('#6F8299')
+            Text(`${(this.durationMs() * 3 / 4000).toFixed(1)}s`).fontSize(10.5).fontColor(this.t().faint)
             Blank()
-            Text(`${(this.durationMs() / 1000).toFixed(1)}s`).fontSize(10.5).fontColor('#6F8299')
+            Text(`${(this.durationMs() / 1000).toFixed(1)}s`).fontSize(10.5).fontColor(this.t().faint)
           }
           .width(this.fullChartWidth)
           .margin({ top: 5 })
 
           Row({ space: 6 }) {
             Column() {
-              Text(this.curPressureText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#FF6B5B')
-              Text('压力 bar').fontSize(10).fontColor('#8A9BB0')
-            }.layoutWeight(1).padding(8).backgroundColor('#182334').borderRadius(9)
+              Text(this.curPressureText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#B6873C')
+              Text('压力 bar').fontSize(10).fontColor(this.t().muted)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
             Column() {
-              Text(this.curFlowText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#4DA6FF')
-              Text('泵流 ml/s').fontSize(10).fontColor('#8A9BB0')
-            }.layoutWeight(1).padding(8).backgroundColor('#182334').borderRadius(9)
+              Text(this.curFlowText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#2684AB')
+              Text('泵流 ml/s').fontSize(10).fontColor(this.t().muted)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
             Column() {
-              Text(this.curWeightText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#3FD07A')
-              Text('液重 g').fontSize(10).fontColor('#8A9BB0')
-            }.layoutWeight(1).padding(8).backgroundColor('#182334').borderRadius(9)
+              Text(this.curWeightText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#2D7F62')
+              Text('液重 g').fontSize(10).fontColor(this.t().muted)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
             Column() {
-              Text(this.curTempText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#F5B942')
-              Text('温度 °C').fontSize(10).fontColor('#8A9BB0')
-            }.layoutWeight(1).padding(8).backgroundColor('#182334').borderRadius(9)
+              Text(this.curTempText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#D4882A')
+              Text('温度 °C').fontSize(10).fontColor(this.t().muted)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
           }
           .width('100%')
           .margin({ top: 10 })
 
           if (this.curAdvText !== '' || this.curStageText !== '') {
             Text(`${this.curStageText !== '' ? `${this.curStageText} · ` : ''}${this.curAdvText}`)
-              .fontSize(11.5).fontColor('#93C5FD')
-              .width('100%').padding(9).backgroundColor('#152233').borderRadius(8).margin({ top: 8 })
+              .fontSize(11.5).fontColor(this.t().ink)
+              .width('100%').padding(9).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(10).margin({ top: 8 })
           }
 
           if (this.profile.samples.length >= 2) {
             Row({ space: 8 }) {
               Button(this.playing ? '⏸' : '▶')
-                .width(36).height(32).fontSize(14).fontColor('#FFFFFF')
-                .backgroundColor('#2B7DE9').borderRadius(16).padding(0)
+                .width(36).height(32).fontSize(14).fontColor(this.t().onBrand)
+                .backgroundColor(this.t().brand).borderRadius(16).padding(0)
                 .onClick(() => this.toggleReplay())
               Slider({
                 value: this.scrubMs < 0 ? 0 : this.scrubMs,
@@ -996,7 +995,7 @@ export struct ScreenProfileSection {
                 max: this.durationMs(),
                 step: 100
               })
-                .layoutWeight(1).trackColor('#23344C').selectedColor('#4DA6FF').blockColor('#F3F7FC')
+                .layoutWeight(1).trackColor(this.t().line).selectedColor(this.t().brand).blockColor(this.t().brand)
                 .onChange((val: number, mode: SliderChangeMode) => {
                   if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving || mode === SliderChangeMode.Click) {
                     this.stopReplay();
@@ -1006,8 +1005,8 @@ export struct ScreenProfileSection {
                   }
                 })
               Button(`${this.playSpeed}x`)
-                .height(28).fontSize(11).fontColor('#CBD5E1')
-                .backgroundColor('#1E2C40').borderRadius(14).padding({ left: 10, right: 10 })
+                .height(28).fontSize(11).fontColor(this.t().ink)
+                .backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(14).padding({ left: 10, right: 10 })
                 .onClick(() => this.toggleSpeed())
             }
             .width('100%').margin({ top: 10 })
@@ -1020,7 +1019,7 @@ export struct ScreenProfileSection {
           .margin({ top: 10 })
         }
         .width('100%')
-        .padding({ left: 14, right: 14, bottom: 24 })
+        .padding({ left: 14, right: 14, top: 12, bottom: 24 })
         .onAreaChange((_old: Area, cur: Area) => {
           const nw: number = Math.max(300, Math.floor(Number(cur.width) - 28));
           if (Math.abs(nw - this.fullChartWidth) >= 4) {
@@ -1032,50 +1031,50 @@ export struct ScreenProfileSection {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#0B121C')
+    .backgroundColor(this.t().bg)
   }
 
   build() {
     Column() {
-      // 1. 顶部阶段摘要条（仿咖啡机完成页：预浸 Xs | 萃取 Ys）
+      // 1. 顶部阶段摘要条（预浸 Xs | 萃取 Ys）
       Row() {
         Row({ space: 6 }) {
           if (this.preinfSecVal() > 0) {
             Text(`预浸 ${this.preinfSecVal().toFixed(0)}s`)
-              .fontSize(12).fontWeight(FontWeight.Bold).fontColor('#4ADE80')
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .backgroundColor('#1A3528').borderRadius(10)
+              .fontSize(11.5).fontWeight(FontWeight.Bold).fontColor(this.t().ok)
+              .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+              .backgroundColor(this.t().okbg).border({ width: 1, color: this.t().okline }).borderRadius(12)
             Text(`萃取 ${Math.max(0, this.profile.duration - this.preinfSecVal()).toFixed(0)}s`)
-              .fontSize(12).fontWeight(FontWeight.Bold).fontColor('#E6EEF8')
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .backgroundColor('#1E2C40').borderRadius(10)
+              .fontSize(11.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+              .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+              .backgroundColor(this.t().field).border({ width: 1, color: this.t().line }).borderRadius(12)
           } else {
             Text(`总萃取 ${this.profile.duration}s`)
-              .fontSize(12).fontWeight(FontWeight.Bold).fontColor('#E6EEF8')
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .backgroundColor('#1E2C40').borderRadius(10)
+              .fontSize(11.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+              .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+              .backgroundColor(this.t().field).border({ width: 1, color: this.t().line }).borderRadius(12)
           }
         }
         Blank()
         if (this.curStageText !== '') {
           Text(this.curStageText)
-            .fontSize(11).fontWeight(FontWeight.Medium).fontColor('#7DD3FC')
+            .fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.t().coffee)
             .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .backgroundColor('#162B3D').borderRadius(10)
+            .backgroundColor('#EBF5FA').borderRadius(12)
         }
         Button('⤢ 全屏')
-          .height(24)
-          .fontSize(10.5).fontColor('#CBD5E1')
-          .backgroundColor('#1E2C40')
-          .border({ width: 1, color: '#334B69' })
-          .borderRadius(12)
-          .padding({ left: 8, right: 8 })
+          .height(26)
+          .fontSize(10.5).fontColor(this.t().brand)
+          .backgroundColor(this.t().soft)
+          .border({ width: 1, color: this.t().line })
+          .borderRadius(13)
+          .padding({ left: 9, right: 9 })
           .margin({ left: 6 })
           .onClick(() => { this.fullScreen = true; })
       }
       .width('100%')
 
-      // 2. 深色精密仪表曲线舞台（紧凑温度轴、目标虚线、压力填充、阶段胶囊、交互游标）
+      // 2. 浅色精密曲线舞台（紧凑温度轴、目标虚线、香槟金面积、阶段胶囊、交互游标）
       Column() {
         this.chartStage(this.chartWidth, 174, false)
       }
@@ -1083,50 +1082,52 @@ export struct ScreenProfileSection {
 
       // 时间底轴刻度
       Row() {
-        Text('0s').fontSize(10).fontColor('#6F8299')
+        Text('0s').fontSize(10).fontColor(this.t().faint)
         Blank()
-        Text(`${(this.durationMs() / 2000).toFixed(0)}s`).fontSize(10).fontColor('#6F8299')
+        Text(`${(this.durationMs() / 2000).toFixed(0)}s`).fontSize(10).fontColor(this.t().faint)
         Blank()
-        Text(`${(this.durationMs() / 1000).toFixed(0)}s`).fontSize(10).fontColor('#6F8299')
+        Text(`${(this.durationMs() / 1000).toFixed(0)}s`).fontSize(10).fontColor(this.t().faint)
       }
       .width(this.chartWidth)
       .margin({ top: 4 })
 
-      // 3. 4 格精密数据读数卡（直接绑定 @State，回放/拖动滑块时逐帧实时刷新）
-      Row({ space: 6 }) {
+      // 3. 4 格细线分隔读数条（参考 Oliware 原型）
+      Row() {
         Column() {
-          Row().width(18).height(2.5).borderRadius(2).backgroundColor('#FF6B5B').margin({ bottom: 4 })
-          Text(this.curPressureText).fontSize(17).fontWeight(FontWeight.Bold).fontColor('#F3F7FC').maxLines(1)
-          Text('压力 bar').fontSize(10).fontColor('#8A9BB0').margin({ top: 1 })
+          Row().width(16).height(2.5).borderRadius(2).backgroundColor('#B6873C').margin({ bottom: 4 })
+          Text(this.curPressureText).fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.t().ink).maxLines(1)
+          Text('压力 bar').fontSize(10).fontColor(this.t().muted).margin({ top: 1 })
         }
-        .layoutWeight(1).padding({ top: 7, bottom: 7, left: 4, right: 4 })
-        .backgroundColor('#182334').border({ width: 1, color: '#24344B' }).borderRadius(9)
+        .layoutWeight(1).padding({ top: 8, bottom: 8 })
+        Row().width(1).height(30).backgroundColor(this.t().line)
 
         Column() {
-          Row().width(18).height(2.5).borderRadius(2).backgroundColor('#4DA6FF').margin({ bottom: 4 })
-          Text(this.curFlowText).fontSize(17).fontWeight(FontWeight.Bold).fontColor('#F3F7FC').maxLines(1)
-          Text('流速 ml/s').fontSize(10).fontColor('#8A9BB0').margin({ top: 1 })
+          Row().width(16).height(2.5).borderRadius(2).backgroundColor('#2684AB').margin({ bottom: 4 })
+          Text(this.curFlowText).fontSize(17).fontWeight(FontWeight.Bold).fontColor('#2684AB').maxLines(1)
+          Text('流速 ml/s').fontSize(10).fontColor(this.t().muted).margin({ top: 1 })
         }
-        .layoutWeight(1).padding({ top: 7, bottom: 7, left: 4, right: 4 })
-        .backgroundColor('#182334').border({ width: 1, color: '#24344B' }).borderRadius(9)
+        .layoutWeight(1).padding({ top: 8, bottom: 8 })
+        Row().width(1).height(30).backgroundColor(this.t().line)
 
         Column() {
-          Row().width(18).height(2.5).borderRadius(2).backgroundColor('#3FD07A').margin({ bottom: 4 })
-          Text(this.curWeightText).fontSize(17).fontWeight(FontWeight.Bold).fontColor('#F3F7FC').maxLines(1)
-          Text('液重 g').fontSize(10).fontColor('#8A9BB0').margin({ top: 1 })
+          Row().width(16).height(2.5).borderRadius(2).backgroundColor('#2D7F62').margin({ bottom: 4 })
+          Text(this.curWeightText).fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.t().ink).maxLines(1)
+          Text('液重 g').fontSize(10).fontColor(this.t().muted).margin({ top: 1 })
         }
-        .layoutWeight(1).padding({ top: 7, bottom: 7, left: 4, right: 4 })
-        .backgroundColor('#182334').border({ width: 1, color: '#24344B' }).borderRadius(9)
+        .layoutWeight(1).padding({ top: 8, bottom: 8 })
+        Row().width(1).height(30).backgroundColor(this.t().line)
 
         Column() {
-          Row().width(18).height(2.5).borderRadius(2).backgroundColor('#F5B942').margin({ bottom: 4 })
-          Text(this.curTempText).fontSize(17).fontWeight(FontWeight.Bold).fontColor('#F3F7FC').maxLines(1)
-          Text('冲煮头 °C').fontSize(10).fontColor('#8A9BB0').margin({ top: 1 })
+          Row().width(16).height(2.5).borderRadius(2).backgroundColor('#D4882A').margin({ bottom: 4 })
+          Text(this.curTempText).fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.t().ink).maxLines(1)
+          Text('冲煮头 °C').fontSize(10).fontColor(this.t().muted).margin({ top: 1 })
         }
-        .layoutWeight(1).padding({ top: 7, bottom: 7, left: 4, right: 4 })
-        .backgroundColor('#182334').border({ width: 1, color: '#24344B' }).borderRadius(9)
+        .layoutWeight(1).padding({ top: 8, bottom: 8 })
       }
       .width('100%')
+      .backgroundColor(this.t().field)
+      .border({ width: 1, color: this.t().line })
+      .borderRadius(12)
       .margin({ top: 8 })
 
       // 3.5 咖啡师进阶指标条（首滴时间 / 平滑液流 g/s / 粉饼阻力 / 疑似通道提示 / 双杯叠图差值）
@@ -1135,24 +1136,24 @@ export struct ScreenProfileSection {
           if (this.curAdvText !== '') {
             Text(this.curAdvText)
               .fontSize(11)
-              .fontColor(this.curAdvText.indexOf('通道') >= 0 ? '#FDBA74' : '#93C5FD')
+              .fontColor(this.curAdvText.indexOf('通道') >= 0 ? this.t().warn : this.t().coffee)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           if (this.showCompare && this.compareProfile !== null) {
             Text(this.compareDeltaSummary())
               .fontSize(10.5)
-              .fontColor('#C4B5FD')
+              .fontColor('#7C5CBF')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        .backgroundColor('#152233')
-        .border({ width: 1, color: '#22354D' })
-        .borderRadius(8)
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .backgroundColor(this.t().soft)
+        .border({ width: 1, color: this.t().line })
+        .borderRadius(10)
         .margin({ top: 6 })
       }
 
@@ -1162,8 +1163,8 @@ export struct ScreenProfileSection {
           Button(this.playing ? '⏸' : '▶')
             .width(34).height(30)
             .fontSize(13).fontWeight(FontWeight.Bold)
-            .fontColor(this.isObsidian() ? '#171309' : '#FFFFFF')
-            .backgroundColor(this.isObsidian() ? '#DBBB7D' : '#2B7DE9')
+            .fontColor(this.t().onBrand)
+            .backgroundColor(this.t().brand)
             .borderRadius(15)
             .padding(0)
             .onClick(() => this.toggleReplay())
@@ -1175,9 +1176,9 @@ export struct ScreenProfileSection {
             step: 100
           })
             .layoutWeight(1)
-            .trackColor('#23344C')
-            .selectedColor('#4DA6FF')
-            .blockColor('#F3F7FC')
+            .trackColor(this.t().line)
+            .selectedColor(this.t().brand)
+            .blockColor(this.t().brand)
             .onChange((val: number, mode: SliderChangeMode) => {
               if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving || mode === SliderChangeMode.Click) {
                 this.stopReplay();
@@ -1189,19 +1190,19 @@ export struct ScreenProfileSection {
 
           Button(`${this.playSpeed}x`)
             .height(26)
-            .fontSize(11).fontColor('#CBD5E1')
-            .backgroundColor('#1E2C40')
-            .border({ width: 1, color: '#2F435E' })
+            .fontSize(11).fontColor(this.t().ink)
+            .backgroundColor(this.t().field)
+            .border({ width: 1, color: this.t().line })
             .borderRadius(13)
-            .padding({ left: 8, right: 8 })
+            .padding({ left: 9, right: 9 })
             .onClick(() => this.toggleSpeed())
 
           if (this.scrubMs >= 0) {
             Button('↺')
               .width(26).height(26)
-              .fontSize(12).fontColor('#94A3B8')
-              .backgroundColor('#1E2C40')
-              .border({ width: 1, color: '#2F435E' })
+              .fontSize(12).fontColor(this.t().muted)
+              .backgroundColor(this.t().field)
+              .border({ width: 1, color: this.t().line })
               .borderRadius(13)
               .padding(0)
               .onClick(() => this.resetReplay())
@@ -1219,10 +1220,10 @@ export struct ScreenProfileSection {
       .margin({ top: 8 })
     }
     .width('100%')
-    .padding(13)
-    .backgroundColor(this.isObsidian() ? '#141413' : '#131D2B')
-    .border({ width: 1, color: this.isObsidian() ? '#272726' : '#24344B' })
-    .borderRadius(13)
+    .padding(14)
+    .backgroundColor(this.t().card)
+    .border({ width: 1, color: this.t().line })
+    .borderRadius(16)
     .margin({ top: 8 })
     .bindContentCover($$this.fullScreen, this.fullScreenAnalysis(), {
       modalTransition: ModalTransition.DEFAULT

@@ -1,9 +1,10 @@
 /**
- * 设置半模态面板：包含主题切换（默认曜石金）、咖啡机直连与方案中文名称映射表管理、
+ * 设置半模态面板：包含咖啡机直连与方案中文名称映射表管理、
  * AI 调参接口、NAS 同步、本地离线 JSON 备份导出/导入恢复、署名昵称以及关于说明。
  */
 import { DEFAULT_SYNC_URL } from '../data/Repo';
-import { THEME_LABELS, THEME_NAMES, Theme, themeOf } from '../model/Model';
+import { fetchOliwareDiag } from '../data/OliwareClient';
+import { Theme, themeOf } from '../model/Model';
 import { dispProfileName, PROFILE_ZH_MAP, sanitizeProfileAliases } from '../model/Logic';
 
 @Extend(Text)
@@ -19,7 +20,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(8)
+  .borderRadius(20)
   .border({ width: 1, color: line })
 }
 
@@ -47,7 +48,6 @@ export struct SettingsSheet {
   @Link aiApiKey: string;
   @Link aiModel: string;
 
-  onSelectTheme: (name: string) => void = () => {};
   onToggleAutoSync: (on: boolean) => void = () => {};
   onSyncNow: () => void = () => {};
   onSaveMachineHost: () => void = () => {};
@@ -64,6 +64,8 @@ export struct SettingsSheet {
   @State aliasRows: AliasRow[] = [];
   @State newRawName: string = '';
   @State newZhName: string = '';
+  @State diagBusy: boolean = false;
+  @State diagText: string = '';
 
   private t(): Theme {
     return themeOf(this.themeName);
@@ -127,6 +129,16 @@ export struct SettingsSheet {
     });
     this.onSaveProfileAliases(sanitizeProfileAliases(out));
     this.subPage = 'main';
+  }
+
+  private async handleLoadDiag(): Promise<void> {
+    if (this.diagBusy || this.machineHost.trim() === '') {
+      return;
+    }
+    this.diagBusy = true;
+    const res: string = await fetchOliwareDiag(this.machineHost);
+    this.diagBusy = false;
+    this.diagText = res !== '' ? res : '读取诊断失败：请确认咖啡机在线且与手机在同一局域网';
   }
 
   private headerTitle(): string {
@@ -233,26 +245,7 @@ export struct SettingsSheet {
       } else {
         Scroll() {
           Column() {
-            Text('皮肤（同步切换系统状态栏，默认曜石金）').tinyText(this.t().muted).margin({ top: 12, bottom: 6 })
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(THEME_NAMES, (n: string, i: number) => {
-                Row() {
-                  Row().width(10).height(10).borderRadius(5).backgroundColor(themeOf(n).brand)
-                  Text(THEME_LABELS[i]).fontSize(12).fontColor(this.t().ink).margin({ left: 5 })
-                }
-                .padding({ left: 9, right: 9, top: 6, bottom: 6 })
-                .backgroundColor(this.themeName === n ? this.t().soft : this.t().chip)
-                .border({ width: 1, color: this.themeName === n ? this.t().brand : this.t().line })
-                .borderRadius(14)
-                .margin({ right: 6, bottom: 6 })
-                .onClick(() => this.onSelectTheme(n))
-              }, (n: string) => n)
-            }
-            .width('100%')
-
-            Divider().color(this.t().line).margin({ top: 10, bottom: 10 })
-
-            Text('咖啡机实时直连（WebSocket）').tinyText(this.t().muted)
+            Text('咖啡机实时直连（WebSocket）').tinyText(this.t().muted).margin({ top: 12 })
             Row({ space: 6 }) {
               TextInput({ text: this.machineHost, placeholder: '如 oliware.local:8080（留空关闭）' })
                 .layoutWeight(1).height(38).fontSize(12.5).fontColor(this.t().ink)
@@ -273,10 +266,39 @@ export struct SettingsSheet {
             Text('连接刷入 WS 遥测固件的咖啡机，自动实时显示并记录温度、压力与流量曲线。')
               .tinyText(this.t().faint).margin({ top: 4 })
 
-            Button(`方案中文名称映射表（已自定义 ${Object.keys(sanitizeProfileAliases(this.profileAliases)).length} 项）`)
-              .softBtn(this.t().soft, this.t().brand, this.t().line)
-              .width('100%').height(38).margin({ top: 8 })
-              .onClick(() => this.openAliasEditor())
+            Row({ space: 8 }) {
+              Button(`方案名称映射（${Object.keys(sanitizeProfileAliases(this.profileAliases)).length}）`)
+                .softBtn(this.t().soft, this.t().brand, this.t().line)
+                .layoutWeight(1).height(38)
+                .onClick(() => this.openAliasEditor())
+              if (this.machineHost.trim() !== '') {
+                Button(this.diagBusy ? '读取中…' : '设备诊断')
+                  .softBtn(this.t().soft, this.t().ink, this.t().line)
+                  .height(38)
+                  .enabled(!this.diagBusy)
+                  .onClick(() => this.handleLoadDiag())
+              }
+            }
+            .width('100%').margin({ top: 8 })
+
+            if (this.diagText !== '') {
+              Column({ space: 6 }) {
+                Row() {
+                  Text('设备诊断 (/api/diag)').tinyText(this.t().muted)
+                  Blank()
+                  Text('收起').fontSize(11.5).fontColor(this.t().brand)
+                    .onClick(() => { this.diagText = ''; })
+                }.width('100%')
+                Text(this.diagText)
+                  .fontSize(11).fontColor(this.t().ink).lineHeight(15)
+                  .copyOption(CopyOptions.InApp)
+                  .width('100%')
+              }
+              .width('100%').padding(9)
+              .backgroundColor(this.t().field)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(8).margin({ top: 8 })
+            }
 
             Divider().color(this.t().line).margin({ top: 12, bottom: 10 })
 
@@ -289,7 +311,7 @@ export struct SettingsSheet {
                 .tinyText(this.t().warn).margin({ top: 4 })
             }
             Row({ space: 6 }) {
-              TextInput({ text: this.aiApiKey, placeholder: 'API Key（仅存本机，不同步 NAS）' })
+              TextInput({ text: this.aiApiKey, placeholder: 'API Key（选填，本地/免鉴权接口可留空）' })
                 .type(InputType.Password)
                 .layoutWeight(1).height(36).fontSize(12).fontColor(this.t().ink)
                 .backgroundColor(this.t().field).borderRadius(7)

@@ -11,9 +11,9 @@ import { BeanDeck } from './BeanDeck';
 function cardBox(bg: string, line: string) {
   .width('100%')
   .alignItems(HorizontalAlign.Start)
-  .padding(13)
+  .padding(14)
   .backgroundColor(bg)
-  .borderRadius(12)
+  .borderRadius(16)
   .border({ width: 1, color: line })
   .margin({ bottom: 10 })
 }
@@ -31,7 +31,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(8)
+  .borderRadius(20)
   .border({ width: 1, color: line })
 }
 

@@ -192,12 +192,12 @@ export struct ShareCardOverlay {
     if (this.aiBusy) {
       return;
     }
-    if (this.aiBaseUrl.trim() === '' || this.aiApiKey.trim() === '') {
+    if (this.aiBaseUrl.trim() === '') {
       const prompt: string = buildAiBrewPrompt(this.getBeanObj(), this.shot, this.getSameBeanShots());
       if (this.copyPlainText(prompt)) {
-        this.onToast('未配 AI Key，已自动复制提示词到剪贴板（也可在设置填写 API 直出）');
+        this.onToast('未配置 AI 接口地址，已自动复制提示词到剪贴板（也可在设置填写接口直出）');
       } else {
-        this.onToast('请先在设置页填写 AI 接口地址与 API Key');
+        this.onToast('请先在设置页填写 AI 接口地址');
       }
       return;
     }

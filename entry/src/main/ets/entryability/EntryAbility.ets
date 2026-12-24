@@ -6,15 +6,14 @@ import { Theme, themeOf } from '../model/Model';
 
 const TAG: string = 'CuizhiAbility';
 
-export function applyWindowTheme(win: window.Window, themeName: string): void {
-  const t: Theme = themeOf(themeName);
-  const isDark: boolean = themeName === 'dark' || themeName === 'obsidian' || themeName === '';
+export function applyWindowTheme(win: window.Window, _themeName: string = 'warm'): void {
+  const t: Theme = themeOf();
   try {
     win.setWindowSystemBarProperties({
       statusBarColor: t.screen.toUpperCase(),
-      isStatusBarLightIcon: isDark,
+      isStatusBarLightIcon: false,
       navigationBarColor: t.screen.toUpperCase(),
-      isNavigationBarLightIcon: isDark
+      isNavigationBarLightIcon: false
     });
   } catch (e) {
     hilog.warn(0x0000, TAG, 'setWindowSystemBarProperties failed: %{public}s', JSON.stringify(e));

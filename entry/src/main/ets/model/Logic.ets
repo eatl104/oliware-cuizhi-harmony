@@ -1,7 +1,7 @@
 import {
   APPNAME, AUTHOR, AppDoc, Bean, BeanBatch, BeanUsageRow, CmpRow, DEFAULT_BASE, FlowSample, LogFilter, Machine,
-  MachineCombo, PRESETS, Preset, SCHEMA, SENS, Sensory, Seg, ScreenProfile, ScreenSample, Shot,
-  Snapshot, StockSummary, TasteCount, Taster, Tombstone, sensorOf, zeroSensory
+  MachineCombo, OliwareProfileItem, OliwareProfileStep, PRESETS, Preset, SCHEMA, SENS, Sensory, Seg, ScreenProfile,
+  ScreenSample, Shot, Snapshot, StockSummary, TasteCount, Taster, Tombstone, seg, sensorOf, zeroSensory
 } from './Model';
 
 export interface Derived {
@@ -825,6 +825,186 @@ export function inferModeFromProfile(name: string): string {
   return '变压';
 }
 
+interface RawOliwareProfileObj {
+  i?: number;
+  n?: string;
+  m?: number;
+  tc?: number;
+  tw?: number;
+  pre?: number;
+  c?: number[][];
+}
+
+interface RawOliwareProfilesResp {
+  active?: number;
+  profiles?: (RawOliwareProfileObj | string)[];
+}
+
+function fmtProfileNum(v: number): string {
+  const r: number = Math.round(v * 10) / 10;
+  return `${r}`;
+}
+
+/**
+ * 解析 Oliware 固件 GET /api/profiles 的 JSON 响应。
+ * 固件标准结构：{"active":0,"profiles":[{"i":0,"n":"Classic","m":0,"tc":92,"tw":36,"pre":5,"c":[[90,25,2]]}]}
+ * 同时兼容旧版纯字符串数组回退。
+ */
+export function parseOliwareProfilesJson(rawJson: string): OliwareProfileItem[] {
+  try {
+    const parsed: RawOliwareProfilesResp = JSON.parse(rawJson) as RawOliwareProfilesResp;
+    if (!parsed || !Array.isArray(parsed.profiles)) {
+      return [];
+    }
+    const activeIdx: number = typeof parsed.active === 'number' && isFinite(parsed.active) ? Math.round(parsed.active) : -1;
+    const out: OliwareProfileItem[] = [];
+    for (let i: number = 0; i < parsed.profiles.length; i++) {
+      const rawItem: RawOliwareProfileObj | string = parsed.profiles[i];
+      if (typeof rawItem === 'string') {
+        const sName: string = rawItem.trim();
+        if (sName !== '') {
+          out.push({
+            idx: i,
+            name: sName,
+            active: i === activeIdx,
+            mode: inferModeFromProfile(sName) === '变流' ? 1 : 0,
+            targetTemp: 0,
+            targetWeight: 0,
+            preinfSec: 0,
+            steps: []
+          });
+        }
+        continue;
+      }
+      if (rawItem === null || rawItem === undefined || typeof rawItem !== 'object') {
+        continue;
+      }
+      const pIdx: number = typeof rawItem.i === 'number' && isFinite(rawItem.i) ? Math.round(rawItem.i) : i;
+      const pName: string = typeof rawItem.n === 'string' ? rawItem.n.trim() : '';
+      if (pName === '') {
+        continue;
+      }
+      const pMode: number = rawItem.m === 1 ? 1 : 0;
+      const pTemp: number = typeof rawItem.tc === 'number' && isFinite(rawItem.tc) && rawItem.tc >= 50 && rawItem.tc <= 110
+        ? Math.round(rawItem.tc * 10) / 10 : 0;
+      const pWeight: number = typeof rawItem.tw === 'number' && isFinite(rawItem.tw) && rawItem.tw > 0 && rawItem.tw <= 300
+        ? Math.round(rawItem.tw * 10) / 10 : 0;
+      const pPre: number = typeof rawItem.pre === 'number' && isFinite(rawItem.pre) && rawItem.pre > 0 && rawItem.pre <= 60
+        ? Math.round(rawItem.pre * 10) / 10 : 0;
+      const steps: OliwareProfileStep[] = [];
+      if (Array.isArray(rawItem.c)) {
+        for (let j: number = 0; j < rawItem.c.length; j++) {
+          const tuple: number[] = rawItem.c[j];
+          if (!Array.isArray(tuple) || tuple.length < 2) {
+            continue;
+          }
+          const tgtRaw: number = Number(tuple[0]);
+          const durRaw: number = Number(tuple[1]);
+          const rampRaw: number = tuple.length >= 3 ? Number(tuple[2]) : 0;
+          if (!isFinite(tgtRaw) || !isFinite(durRaw)) {
+            continue;
+          }
+          steps.push({
+            target: Math.max(0, Math.round(tgtRaw) / 10),
+            durSec: Math.max(0, Math.round(durRaw)),
+            rampSec: isFinite(rampRaw) ? Math.max(0, Math.round(rampRaw)) : 0
+          });
+        }
+      }
+      out.push({
+        idx: pIdx,
+        name: pName,
+        active: pIdx === activeIdx,
+        mode: pMode,
+        targetTemp: pTemp,
+        targetWeight: pWeight,
+        preinfSec: pPre,
+        steps: steps
+      });
+    }
+    return out;
+  } catch (e) {
+    return [];
+  }
+}
+
+export interface MachineProfileAutoFill {
+  curve: string;
+  mode: string;
+  segKind: string;
+  opMode: string;
+  temp: string;
+  yield: string;
+  preMode: string;
+  preVal: string;
+  pressure: string;
+  segs: Seg[];
+}
+
+/** 将机内方案（GET /api/profiles 条目）映射为「记一杯」表单自动填充参数。 */
+export function mapMachineProfileToParams(p: OliwareProfileItem): MachineProfileAutoFill {
+  const isFlow: boolean = p.mode === 1;
+  const steps: OliwareProfileStep[] = Array.isArray(p.steps) ? p.steps : [];
+  const isManual: boolean = p.name.toLowerCase().indexOf('manual') >= 0 || p.name.indexOf('手动') >= 0;
+  let mode: string = isFlow ? '恒流' : '恒压';
+  let segKind: string = isFlow ? 'flow' : 'pressure';
+  let opMode: string = '预设分段';
+  let pressure: string = '';
+  const segs: Seg[] = [];
+
+  if (steps.length > 1) {
+    mode = isFlow ? '变流' : '变压';
+    let maxTgt: number = 0;
+    for (let i: number = 0; i < steps.length; i++) {
+      const st: OliwareProfileStep = steps[i];
+      if (st.target > maxTgt) {
+        maxTgt = st.target;
+      }
+      const valStr: string = fmtProfileNum(st.target);
+      const isLast: boolean = i === steps.length - 1;
+      let until: string = '';
+      let trig: string = '手动切换';
+      if (st.durSec > 0) {
+        until = `${st.durSec} s`;
+        trig = '到时间';
+      } else if (isLast && p.targetWeight > 0) {
+        until = `${fmtProfileNum(p.targetWeight)} ml`;
+        trig = '到液量';
+      }
+      segs.push(seg(isFlow ? '' : valStr, isFlow ? valStr : '', until, trig));
+    }
+    pressure = maxTgt > 0 ? fmtProfileNum(maxTgt) : '';
+  } else if (steps.length === 1) {
+    mode = isFlow ? '恒流' : '恒压';
+    const valStr: string = fmtProfileNum(steps[0].target);
+    pressure = steps[0].target > 0 ? valStr : '';
+    const until: string = p.targetWeight > 0
+      ? `${fmtProfileNum(p.targetWeight)} ml`
+      : (steps[0].durSec > 0 ? `${steps[0].durSec} s` : '');
+    const trig: string = p.targetWeight > 0 ? '到液量' : (steps[0].durSec > 0 ? '到时间' : '手动切换');
+    segs.push(seg(isFlow ? '' : valStr, isFlow ? valStr : '', until, trig));
+  } else if (isManual) {
+    mode = isFlow ? '变流' : '变压';
+    opMode = '手动实时';
+  } else {
+    mode = inferModeFromProfile(p.name);
+    segKind = (mode === '变流' || mode === '恒流') ? 'flow' : 'pressure';
+  }
+
+  return {
+    curve: p.name,
+    mode: mode,
+    segKind: segKind,
+    opMode: opMode,
+    temp: p.targetTemp >= 50 && p.targetTemp <= 110 ? fmtProfileNum(p.targetTemp) : '',
+    yield: p.targetWeight > 0 ? fmtProfileNum(p.targetWeight) : '',
+    preMode: p.preinfSec > 0 ? '时间' : '无',
+    preVal: p.preinfSec > 0 ? fmtProfileNum(p.preinfSec) : '0',
+    pressure: pressure,
+    segs: segs
+  };
+}
+
 export interface SingleShotExportDoc {
   app: string;
   author: string;
@@ -1147,6 +1327,8 @@ export function normalizeDoc(raw: AppDoc): AppDoc {
     nb.favorite = b.favorite === true;
     nb.cardColor = b.cardColor || '';
     nb.cardStyle = b.cardStyle || '纯色';
+    nb.defaultProfile = typeof b.defaultProfile === 'string' && b.defaultProfile.trim() !== ''
+      ? b.defaultProfile.trim() : undefined;
     nb.batches = normalizeBatches(b.batches);
     nb.updatedAt = b.updatedAt || 0;
     return nb;
@@ -2108,6 +2290,64 @@ export interface TargetPlan {
   pressurePoints: TargetCurvePt[];
   markers: PhaseMarker[];
   source: string;
+}
+
+export interface MachineProfilePlan {
+  mode: string;
+  totalSec: number;
+  preinfSec: number;
+  points: TargetCurvePt[];
+}
+
+/**
+ * 将机内方案（GET /api/profiles 条目）转为待机预设目标曲线点序列，
+ * 用于在实时曲线卡片待机态预览当前激活方案的目标压力/流速走势。
+ */
+export function buildMachineProfilePlan(p: OliwareProfileItem | null | undefined): MachineProfilePlan | null {
+  if (p === null || p === undefined || !Array.isArray(p.steps) || p.steps.length === 0) {
+    return null;
+  }
+  const mode: string = p.mode === 1 ? 'flow' : 'pressure';
+  const preSec: number = p.preinfSec > 0 ? p.preinfSec : 0;
+  const points: TargetCurvePt[] = [];
+  let tMs: number = 0;
+  let prevVal: number = 0;
+
+  if (preSec > 0) {
+    const preVal: number = mode === 'flow' ? 1.5 : 2.5;
+    points.push({ ms: 0, val: preVal });
+    tMs = Math.round(preSec * 1000);
+    points.push({ ms: tMs, val: preVal });
+    prevVal = preVal;
+  }
+
+  for (let i: number = 0; i < p.steps.length; i++) {
+    const st: OliwareProfileStep = p.steps[i];
+    const durSec: number = st.durSec > 0 ? st.durSec : 15;
+    const rampSec: number = st.rampSec > 0 ? Math.min(st.rampSec, durSec) : 0;
+    const tgt: number = Math.max(0, st.target);
+    if (points.length === 0) {
+      points.push({ ms: 0, val: rampSec > 0 ? 0 : tgt });
+    } else if (rampSec === 0 && prevVal !== tgt) {
+      points.push({ ms: tMs, val: tgt });
+    }
+    if (rampSec > 0) {
+      points.push({ ms: tMs + Math.round(rampSec * 1000), val: tgt });
+    }
+    tMs += Math.round(durSec * 1000);
+    points.push({ ms: tMs, val: tgt });
+    prevVal = tgt;
+  }
+
+  if (points.length < 2 || tMs <= 0) {
+    return null;
+  }
+  return {
+    mode: mode,
+    totalSec: Math.round((tMs / 1000) * 10) / 10,
+    preinfSec: preSec,
+    points: points
+  };
 }
 
 /**

@@ -18,6 +18,11 @@ const ASSET_ALIAS: string = 'cuizhi.ai.apiKey';
 const ASSET_NOT_FOUND: number = 24000002;
 const ASSET_DUPLICATED: number = 24000003;
 
+export interface SaveSecretResult {
+  ok: boolean;
+  encrypted: boolean;
+}
+
 function aliasBytes(): Uint8Array {
   return util.TextEncoder.create('utf-8').encodeInto(ASSET_ALIAS);
 }
@@ -30,9 +35,16 @@ function decodeSecret(bytes: Uint8Array): string {
   return util.TextDecoder.create('utf-8').decodeToString(bytes);
 }
 
-function aliasQuery(): asset.AssetMap {
+/** 仅含 ALIAS 的匹配条件，专用于 asset.update / asset.remove（不带查询专用 RETURN_TYPE）。 */
+function aliasMatch(): asset.AssetMap {
   const q: asset.AssetMap = new Map<asset.Tag, asset.Value>();
   q.set(asset.Tag.ALIAS, aliasBytes());
+  return q;
+}
+
+/** 含 RETURN_TYPE.ALL 的查询条件，专用于 asset.query 读取明文。 */
+function aliasQueryAll(): asset.AssetMap {
+  const q: asset.AssetMap = aliasMatch();
   q.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
   return q;
 }
@@ -83,7 +95,7 @@ async function clearLegacyKey(ctx: common.Context): Promise<boolean> {
 
 async function readAssetKey(): Promise<string | null> {
   try {
-    const rows: Array<asset.AssetMap> = await asset.query(aliasQuery());
+    const rows: Array<asset.AssetMap> = await asset.query(aliasQueryAll());
     if (rows.length === 0) {
       return null;
     }
@@ -120,7 +132,7 @@ async function writeAssetKey(key: string): Promise<boolean> {
     }
     const update: asset.AssetMap = new Map<asset.Tag, asset.Value>();
     update.set(asset.Tag.SECRET, encodeSecret(key));
-    await asset.update(aliasQuery(), update);
+    await asset.update(aliasMatch(), update);
     return true;
   } catch (e) {
     const be = e as BusinessError;
@@ -131,7 +143,7 @@ async function writeAssetKey(key: string): Promise<boolean> {
 
 async function removeAssetKey(): Promise<boolean> {
   try {
-    await asset.remove(aliasQuery());
+    await asset.remove(aliasMatch());
     return true;
   } catch (e) {
     if (errorCodeOf(e) === ASSET_NOT_FOUND) {
@@ -170,29 +182,35 @@ export async function loadAiApiKey(ctx: common.Context): Promise<string> {
   return legacy;
 }
 
-/** 保存 AI Key：空串表示清除；Asset Store 不可用时回退 Preferences 明文。返回是否加密存储。 */
-export async function saveAiApiKey(ctx: common.Context, key: string): Promise<boolean> {
+/** 保存 AI Key：空串表示清除；Asset Store 不可用时先清理旧加密项再回退 Preferences 明文。 */
+export async function saveAiApiKey(ctx: common.Context, key: string): Promise<SaveSecretResult> {
   const trimmed: string = (key || '').trim();
   if (trimmed === '') {
-    const removed: boolean = await removeAssetKey();
-    await clearLegacyKey(ctx);
-    return removed;
+    const removedAsset: boolean = await removeAssetKey();
+    const clearedLegacy: boolean = await clearLegacyKey(ctx);
+    return { ok: removedAsset && clearedLegacy, encrypted: removedAsset };
   }
   const stored: boolean = await writeAssetKey(trimmed);
   if (stored) {
     await clearLegacyKey(ctx);
-    return true;
+    return { ok: true, encrypted: true };
+  }
+  // 防止旧 Asset 值残留，导致下次启动用旧 Asset 值覆盖并清掉回退写入的新明文 Key
+  const clearedOldAsset: boolean = await removeAssetKey();
+  if (!clearedOldAsset) {
+    return { ok: false, encrypted: false };
   }
   const pref: preferences.Preferences | null = getPref(ctx);
   if (pref === null) {
-    return false;
+    return { ok: false, encrypted: false };
   }
   try {
     pref.putSync(PREF_KEY, trimmed);
     await pref.flush();
+    return { ok: true, encrypted: false };
   } catch (e) {
     const be = e as BusinessError;
     hilog.warn(0x0000, TAG, 'fallback save failed code=%{public}d msg=%{public}s', be.code, be.message);
+    return { ok: false, encrypted: false };
   }
-  return false;
 }

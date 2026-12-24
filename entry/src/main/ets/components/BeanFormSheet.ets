@@ -13,7 +13,7 @@ import {
 import {
   Bean, BeanBatch, BEAN_COLOR_NAMES, BEAN_COLORS, CARD_STYLES, COMMON_TASTE, DEFAULT_BASE, Theme, themeOf
 } from '../model/Model';
-import { copySnapshot, daysSince, iso, normalizeBatches, starStr, todayIso } from '../model/Logic';
+import { copySnapshot, daysSince, dispProfileName, iso, normalizeBatches, PROFILE_ZH_MAP, starStr, todayIso } from '../model/Logic';
 
 const TAG: string = 'CuizhiBeanForm';
 const FIVE: number[] = [1, 2, 3, 4, 5];
@@ -55,6 +55,8 @@ export struct BeanFormSheet {
   @Prop allBeans: Bean[] = [];
   @Prop modes: string[] = [];
   @Prop recentBeanColors: string[] = [];
+  @Prop knownProfiles: string[] = [];
+  @Prop profileAliases: Record<string, string> = {};
 
   getCurrentBean: () => Bean | null = (): Bean | null => null;
   storeMedia: (dataUri: string) => string = (u: string): string => u;
@@ -146,6 +148,24 @@ export struct BeanFormSheet {
 
   private toggleSection(key: string): void {
     this.sectionKey = this.sectionKey === key ? '' : key;
+  }
+
+  private profileOptions(): string[] {
+    const seen: Set<string> = new Set<string>();
+    const list: string[] = [];
+    const push = (raw: string): void => {
+      const s: string = raw.trim();
+      if (s !== '' && !seen.has(s)) {
+        seen.add(s);
+        list.push(s);
+      }
+    };
+    this.knownProfiles.forEach((p: string) => push(p));
+    if (this.draft.defaultProfile !== '') {
+      push(this.draft.defaultProfile);
+    }
+    Object.keys(PROFILE_ZH_MAP).forEach((k: string) => push(k));
+    return list;
   }
 
   private brandSuggestions(): string[] {
@@ -831,6 +851,34 @@ export struct BeanFormSheet {
 
     this.sectionHead('萃取基线')
     Column() {
+      Row({ space: 10 }) {
+        Column() {
+          Text('默认萃取方案').fontSize(14).fontColor(this.t().ink)
+          Text('选豆时自动带入并切机').tinyText(this.t().faint).margin({ top: 2 })
+        }
+        .alignItems(HorizontalAlign.Start).width(116)
+        Select([{ value: '不设' }, ...this.profileOptions().map((p: string): SelectOption => {
+          return { value: dispProfileName(p, this.profileAliases) };
+        })])
+          .selected(this.draft.defaultProfile === '' ? 0 : Math.max(0, this.profileOptions().indexOf(this.draft.defaultProfile) + 1))
+          .value(this.draft.defaultProfile !== '' ? dispProfileName(this.draft.defaultProfile, this.profileAliases) : '不设')
+          .font({ size: 14 }).fontColor(this.t().ink)
+          .height(44).layoutWeight(1)
+          .backgroundColor(this.t().field)
+          .borderRadius(9)
+          .border({ width: 1, color: this.t().line })
+          .padding({ left: 10, right: 10 })
+          .onSelect((i: number) => {
+            const opts: string[] = this.profileOptions();
+            if (i <= 0) {
+              this.updateField('defaultProfile', '');
+            } else if (i - 1 < opts.length) {
+              this.updateField('defaultProfile', opts[i - 1]);
+            }
+          })
+      }
+      .width('100%').height(62).padding({ left: 14, right: 14 })
+      this.rowDivider()
       this.formDisclosure(this.isEdit() ? '编辑萃取基线' : '选择起始基线',
         this.isEdit() ? '粉量、液重、水温、研磨与时间' : '决定第一杯默认带入的参数', 'baseline')
       if (this.sectionKey === 'baseline') {

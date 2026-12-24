@@ -39,6 +39,7 @@ export interface BeanDraft {
   grind: string;
   time: string;
   mode: string;
+  defaultProfile: string;
 }
 
 export interface ScanApplyOutcome {
@@ -76,7 +77,8 @@ export function newBeanDraft(hasExistingBeans: boolean): BeanDraft {
     temp: DEFAULT_BASE.temp,
     grind: DEFAULT_BASE.grind,
     time: DEFAULT_BASE.time,
-    mode: DEFAULT_BASE.mode
+    mode: DEFAULT_BASE.mode,
+    defaultProfile: ''
   };
 }
 
@@ -110,7 +112,8 @@ export function editBeanDraft(b: Bean): BeanDraft {
     temp: b.baseline.temp,
     grind: b.baseline.grind,
     time: b.baseline.time,
-    mode: b.baseline.mode
+    mode: b.baseline.mode,
+    defaultProfile: b.defaultProfile || ''
   };
 }
 
@@ -144,7 +147,8 @@ export function cloneBeanDraft(d: BeanDraft): BeanDraft {
     temp: d.temp,
     grind: d.grind,
     time: d.time,
-    mode: d.mode
+    mode: d.mode,
+    defaultProfile: d.defaultProfile
   };
 }
 
@@ -191,6 +195,7 @@ export function draftGetField(d: BeanDraft, key: string): string {
   if (key === 'grind') { return d.grind; }
   if (key === 'time') { return d.time; }
   if (key === 'mode') { return d.mode; }
+  if (key === 'defaultProfile') { return d.defaultProfile; }
   if (key === 'from') { return d.from === 'copy' ? '沿用当前豆的基线' : '用通用默认基线'; }
   return '';
 }
@@ -217,6 +222,7 @@ export function draftSetField(d0: BeanDraft, key: string, v: string): BeanDraft 
   else if (key === 'grind') { d.grind = v; }
   else if (key === 'time') { d.time = v; }
   else if (key === 'mode') { d.mode = v; }
+  else if (key === 'defaultProfile') { d.defaultProfile = v; }
   else if (key === 'from') { d.from = v.indexOf('沿用') === 0 ? 'copy' : 'default'; }
   return d;
 }
@@ -264,7 +270,8 @@ export function previewBeanFromDraft(
     lifeStatus: d.life,
     favorite: d.favorite,
     cardColor: d.color,
-    cardStyle: d.style
+    cardStyle: d.style,
+    defaultProfile: d.defaultProfile.trim() !== '' ? d.defaultProfile.trim() : undefined
   };
 }
 
@@ -310,6 +317,7 @@ export function buildBeanFromDraft(
       favorite: d.favorite,
       cardColor: d.color,
       cardStyle: d.style,
+      defaultProfile: d.defaultProfile.trim() !== '' ? d.defaultProfile.trim() : undefined,
       batches: normalizeBatches(existingBean.batches)
     };
     syncActiveBatchFromBean(updated);
@@ -342,7 +350,8 @@ export function buildBeanFromDraft(
     lifeStatus: d.life,
     favorite: d.favorite,
     cardColor: d.color,
-    cardStyle: d.style
+    cardStyle: d.style,
+    defaultProfile: d.defaultProfile.trim() !== '' ? d.defaultProfile.trim() : undefined
   };
 }
 

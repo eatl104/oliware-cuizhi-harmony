@@ -64,8 +64,8 @@ export async function requestAiBrewAnalysis(
   const endpoint: string = normalizeAiEndpoint(baseUrlInput);
   const key: string = apiKeyInput.trim();
   const model: string = modelInput.trim() || 'deepseek-chat';
-  if (endpoint === '' || key === '') {
-    return { ok: false, text: '', error: '请先在设置中填写 AI 接口地址与 API Key' };
+  if (endpoint === '') {
+    return { ok: false, text: '', error: '请先在设置中填写 AI 接口地址' };
   }
 
   const req: http.HttpRequest = http.createHttp();
@@ -78,9 +78,11 @@ export async function requestAiBrewAnalysis(
     };
     const body: string = JSON.stringify(reqBody);
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${key}`
+      'Content-Type': 'application/json'
     };
+    if (key !== '') {
+      headers['Authorization'] = `Bearer ${key}`;
+    }
     const res: http.HttpResponse = await req.request(endpoint, {
       method: http.RequestMethod.POST,
       expectDataType: http.HttpDataType.STRING,
@@ -90,7 +92,11 @@ export async function requestAiBrewAnalysis(
       extraData: body
     });
     if (res.responseCode === 401 || res.responseCode === 403) {
-      return { ok: false, text: '', error: 'AI 鉴权失败，请检查 API Key 是否正确' };
+      return {
+        ok: false,
+        text: '',
+        error: key === '' ? '该 AI 接口需要鉴权，请在设置中填写 API Key' : 'AI 鉴权失败，请检查 API Key 是否正确'
+      };
     }
     if (res.responseCode === 429) {
       return { ok: false, text: '', error: 'AI 接口触发限流或余额不足，请稍后再试' };
