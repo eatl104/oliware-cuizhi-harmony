@@ -11,3 +11,10 @@
 **/.test
 /.appanalyzer
 .DS_Store
+/.cache/
+/cuizhi-web.html
+/.sign/
+*.p12
+*.p7b
+*.cer
+*.csr
