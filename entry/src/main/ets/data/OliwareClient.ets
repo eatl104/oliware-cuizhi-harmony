@@ -52,6 +52,12 @@ export interface OliwareFrame {
   curStep: number;
   /** 总步数 */
   totalSteps: number;
+  /** 蒸汽锅炉是否启用 */
+  steamEnabled: boolean;
+  /** 蒸汽档位（0=关，1..7） */
+  steamLevel: number;
+  /** 周末自动启蒸汽策略是否启用 */
+  steamWeekendAuto: boolean;
 }
 
 interface RawOliwarePayload {
@@ -74,6 +80,9 @@ interface RawOliwarePayload {
   pad?: number;
   cs?: number;
   ts?: number;
+  se?: number;
+  sl?: number;
+  sw?: number;
 }
 
 export function normalizeOliwareHttpBase(hostInput: string): string {
@@ -251,6 +260,334 @@ export async function exportOliwareMachineBackup(ctx: common.UIAbilityContext, h
 export interface OliwareShotFile {
   f: string;
   sz: number;
+  no?: number;
+  pf?: string;
+  dur?: number;
+  w?: number;
+  tc?: number;
+  ts?: number;
+}
+
+export interface OliwareSteamState {
+  enabled: boolean;
+  level: number;
+  defaultLevel: number;
+  weekendAuto: boolean;
+  weekday: number;
+}
+
+interface RawSteamState {
+  enabled?: boolean;
+  level?: number;
+  default_level?: number;
+  weekend_auto?: boolean;
+  weekday?: number;
+}
+
+export interface SetSteamOptions {
+  enabled?: boolean;
+  level?: number;
+  weekendAuto?: boolean;
+}
+
+export interface EditProfileParams {
+  idx: number;
+  tc?: number;
+  tw?: number;
+  pre?: number;
+  mode?: number;
+  steps?: string;
+}
+
+export interface OliwareMaintenance {
+  totalShots: number;
+  sinceBackflush: number;
+  sinceDescale: number;
+  sinceFilter: number;
+  bfBase: number;
+  dsBase: number;
+  fltBase: number;
+}
+
+interface RawMaintenance {
+  total_shots?: number;
+  since_backflush?: number;
+  since_descale?: number;
+  since_filter?: number;
+  bf_base?: number;
+  ds_base?: number;
+  flt_base?: number;
+}
+
+/** 读取蒸汽锅炉状态与周末自动启用策略（GET /api/steam）。 */
+export async function fetchOliwareSteam(hostInput: string): Promise<OliwareSteamState | null> {
+  const base: string = normalizeOliwareHttpBase(hostInput);
+  if (base === '') {
+    return null;
+  }
+  const req: http.HttpRequest = http.createHttp();
+  try {
+    const res: http.HttpResponse = await req.request(`${base}/api/steam`, {
+      method: http.RequestMethod.GET,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: 2500,
+      readTimeout: 3000
+    });
+    if (res.responseCode !== 200) {
+      return null;
+    }
+    const raw: RawSteamState = JSON.parse(String(res.result)) as RawSteamState;
+    return {
+      enabled: raw.enabled === true,
+      level: typeof raw.level === 'number' ? Math.round(raw.level) : 0,
+      defaultLevel: typeof raw.default_level === 'number' ? Math.round(raw.default_level) : 4,
+      weekendAuto: raw.weekend_auto === true,
+      weekday: typeof raw.weekday === 'number' ? Math.round(raw.weekday) : -1
+    };
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'fetch steam failed: %{public}s', JSON.stringify(e));
+    return null;
+  } finally {
+    req.destroy();
+  }
+}
+
+/** 控制蒸汽锅炉开关、档位或周末自动启用策略（POST /api/steam）。 */
+export async function setOliwareSteam(hostInput: string, opts: SetSteamOptions): Promise<boolean> {
+  const base: string = normalizeOliwareHttpBase(hostInput);
+  if (base === '') {
+    return false;
+  }
+  const qs: string[] = [];
+  if (opts.enabled !== undefined) {
+    qs.push(`enabled=${opts.enabled ? 1 : 0}`);
+  }
+  if (opts.level !== undefined) {
+    qs.push(`level=${Math.max(0, Math.min(7, Math.round(opts.level)))}`);
+  }
+  if (opts.weekendAuto !== undefined) {
+    qs.push(`weekend_auto=${opts.weekendAuto ? 1 : 0}`);
+  }
+  if (qs.length === 0) {
+    return false;
+  }
+  const req: http.HttpRequest = http.createHttp();
+  try {
+    const res: http.HttpResponse = await req.request(`${base}/api/steam?${qs.join('&')}`, {
+      method: http.RequestMethod.POST,
+      header: {
+        'Content-Type': 'application/json',
+        'X-Oliware-Client': 'cuizhi'
+      },
+      connectTimeout: 2500,
+      readTimeout: 3000
+    });
+    return res.responseCode === 200 || res.responseCode === 202;
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'set steam failed: %{public}s', JSON.stringify(e));
+    return false;
+  } finally {
+    req.destroy();
+  }
+}
+
+/** 在线编辑指定方案参数或压力/流量曲线（POST /api/profile/edit，仅待机态有效）。 */
+export async function editOliwareProfile(hostInput: string, params: EditProfileParams): Promise<boolean> {
+  const base: string = normalizeOliwareHttpBase(hostInput);
+  if (base === '' || params.idx < 0) {
+    return false;
+  }
+  const qs: string[] = [`idx=${Math.round(params.idx)}`];
+  if (params.tc !== undefined && isFinite(params.tc)) {
+    qs.push(`tc=${Math.max(50, Math.min(98, Math.round(params.tc)))}`);
+  }
+  if (params.tw !== undefined && isFinite(params.tw)) {
+    qs.push(`tw=${Math.max(0, Math.min(250, Math.round(params.tw)))}`);
+  }
+  if (params.pre !== undefined && isFinite(params.pre)) {
+    qs.push(`pre=${Math.max(0, Math.min(30, Math.round(params.pre)))}`);
+  }
+  if (params.mode !== undefined) {
+    qs.push(`m=${params.mode === 1 ? 1 : 0}`);
+  }
+  if (params.steps !== undefined && params.steps.trim() !== '') {
+    qs.push(`steps=${encodeURIComponent(params.steps.trim())}`);
+  }
+  const req: http.HttpRequest = http.createHttp();
+  try {
+    const res: http.HttpResponse = await req.request(`${base}/api/profile/edit?${qs.join('&')}`, {
+      method: http.RequestMethod.POST,
+      header: {
+        'Content-Type': 'application/json',
+        'X-Oliware-Client': 'cuizhi'
+      },
+      connectTimeout: 3000,
+      readTimeout: 4000
+    });
+    return res.responseCode === 200 || res.responseCode === 202;
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'edit profile failed: %{public}s', JSON.stringify(e));
+    return false;
+  } finally {
+    req.destroy();
+  }
+}
+
+/**
+ * 从本地选择 profiles.bin 或 oliware-machine-backup-*.json 恢复咖啡机方案库（POST /api/backup/profiles）。
+ */
+export async function restoreOliwareProfiles(ctx: common.UIAbilityContext, hostInput: string): Promise<string> {
+  const base: string = normalizeOliwareHttpBase(hostInput);
+  if (base === '') {
+    return '请先配置咖啡机局域网地址';
+  }
+  let file: fs.File | null = null;
+  let binBytes: Uint8Array | null = null;
+  try {
+    const docPicker = new picker.DocumentViewPicker(ctx);
+    const opts = new picker.DocumentSelectOptions();
+    opts.maxSelectNumber = 1;
+    opts.fileSuffixFilters = ['.bin', '.json'];
+    const uris: string[] = await docPicker.select(opts);
+    if (!uris || uris.length === 0) {
+      return '已取消恢复';
+    }
+    file = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
+    const st = fs.statSync(file.fd);
+    if (st.size <= 0 || st.size > 40 * 1024 * 1024) {
+      return '所选文件大小异常';
+    }
+    const buf: ArrayBuffer = new ArrayBuffer(st.size);
+    fs.readSync(file.fd, buf);
+    fs.closeSync(file);
+    file = null;
+
+    const raw: Uint8Array = new Uint8Array(buf);
+    if (raw.length >= 69 && raw.length <= 1677 && raw[0] === 1 && raw[1] >= 1 && raw[1] <= 25 &&
+      raw.length === 2 + raw[1] * 67) {
+      binBytes = raw;
+    } else {
+      const text: string = util.TextDecoder.create('utf-8').decodeToString(raw);
+      const bundle: MachineBackupBundle = JSON.parse(text) as MachineBackupBundle;
+      if (bundle && typeof bundle.profilesBinBase64 === 'string' && bundle.profilesBinBase64 !== '') {
+        const decoded: Uint8Array = new util.Base64Helper().decodeSync(bundle.profilesBinBase64);
+        if (decoded.length >= 69 && decoded.length <= 1677 && decoded[0] === 1 && decoded[1] >= 1 && decoded[1] <= 25 &&
+          decoded.length === 2 + decoded[1] * 67) {
+          binBytes = decoded;
+        }
+      }
+    }
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'read profiles backup failed: %{public}s', JSON.stringify(e));
+    return '读取方案备份文件失败';
+  } finally {
+    if (file !== null) {
+      try {
+        fs.closeSync(file);
+      } catch (e) {
+        // ignore close error
+      }
+    }
+  }
+
+  if (binBytes === null) {
+    return '未找到有效的咖啡机方案库（需为 profiles.bin 或整机备份 JSON）';
+  }
+
+  const count: number = binBytes[1];
+  const payloadBuf: ArrayBuffer = binBytes.buffer.slice(binBytes.byteOffset, binBytes.byteOffset + binBytes.byteLength);
+  const req: http.HttpRequest = http.createHttp();
+  try {
+    const res: http.HttpResponse = await req.request(`${base}/api/backup/profiles`, {
+      method: http.RequestMethod.POST,
+      header: {
+        'Content-Type': 'application/octet-stream',
+        'X-Oliware-Client': 'cuizhi'
+      },
+      extraData: payloadBuf,
+      connectTimeout: 4000,
+      readTimeout: 8000
+    });
+    if (res.responseCode === 200 || res.responseCode === 202) {
+      return `已恢复方案库（共 ${count} 个方案），咖啡机已重载`;
+    }
+    if (res.responseCode === 409) {
+      return '恢复失败：请确认咖啡机处于待机状态';
+    }
+    return `恢复方案库失败（HTTP ${res.responseCode}）`;
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'restore profiles failed: %{public}s', JSON.stringify(e));
+    return '上传方案库失败，请确认咖啡机在线';
+  } finally {
+    req.destroy();
+  }
+}
+
+function parseMaintenance(raw: RawMaintenance): OliwareMaintenance {
+  return {
+    totalShots: typeof raw.total_shots === 'number' ? Math.max(0, Math.round(raw.total_shots)) : 0,
+    sinceBackflush: typeof raw.since_backflush === 'number' ? Math.max(0, Math.round(raw.since_backflush)) : 0,
+    sinceDescale: typeof raw.since_descale === 'number' ? Math.max(0, Math.round(raw.since_descale)) : 0,
+    sinceFilter: typeof raw.since_filter === 'number' ? Math.max(0, Math.round(raw.since_filter)) : 0,
+    bfBase: typeof raw.bf_base === 'number' ? Math.max(0, Math.round(raw.bf_base)) : 0,
+    dsBase: typeof raw.ds_base === 'number' ? Math.max(0, Math.round(raw.ds_base)) : 0,
+    fltBase: typeof raw.flt_base === 'number' ? Math.max(0, Math.round(raw.flt_base)) : 0
+  };
+}
+
+/** 获取基于原厂累计萃取杯数的耗材与保养计数（GET /api/maintenance）。 */
+export async function fetchOliwareMaintenance(hostInput: string): Promise<OliwareMaintenance | null> {
+  const base: string = normalizeOliwareHttpBase(hostInput);
+  if (base === '') {
+    return null;
+  }
+  const req: http.HttpRequest = http.createHttp();
+  try {
+    const res: http.HttpResponse = await req.request(`${base}/api/maintenance`, {
+      method: http.RequestMethod.GET,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: 2500,
+      readTimeout: 3000
+    });
+    if (res.responseCode !== 200) {
+      return null;
+    }
+    return parseMaintenance(JSON.parse(String(res.result)) as RawMaintenance);
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'fetch maintenance failed: %{public}s', JSON.stringify(e));
+    return null;
+  } finally {
+    req.destroy();
+  }
+}
+
+/** 重置某项保养计数（POST /api/maintenance?reset=backflush|descale|filter|all）。 */
+export async function resetOliwareMaintenance(hostInput: string, target: string): Promise<OliwareMaintenance | null> {
+  const base: string = normalizeOliwareHttpBase(hostInput);
+  if (base === '' || target.trim() === '') {
+    return null;
+  }
+  const req: http.HttpRequest = http.createHttp();
+  try {
+    const res: http.HttpResponse = await req.request(`${base}/api/maintenance?reset=${encodeURIComponent(target)}`, {
+      method: http.RequestMethod.POST,
+      header: {
+        'Content-Type': 'application/json',
+        'X-Oliware-Client': 'cuizhi'
+      },
+      connectTimeout: 2500,
+      readTimeout: 3000
+    });
+    if (res.responseCode !== 200) {
+      return null;
+    }
+    return parseMaintenance(JSON.parse(String(res.result)) as RawMaintenance);
+  } catch (e) {
+    hilog.warn(0x0000, TAG, 'reset maintenance failed: %{public}s', JSON.stringify(e));
+    return null;
+  } finally {
+    req.destroy();
+  }
 }
 
 /** 获取咖啡机方案列表（GET /api/profiles）。 */
@@ -641,6 +978,9 @@ export function parseOliwareFrame(raw: string): OliwareFrame | null {
     const pad: number = typeof obj.pad === 'number' && isFinite(obj.pad) ? obj.pad : 0;
     const cs: number = typeof obj.cs === 'number' && isFinite(obj.cs) ? Math.max(0, Math.round(obj.cs)) : 0;
     const ts: number = typeof obj.ts === 'number' && isFinite(obj.ts) ? Math.max(0, Math.round(obj.ts)) : 0;
+    const se: boolean = obj.se === 1;
+    const sl: number = typeof obj.sl === 'number' && isFinite(obj.sl) ? Math.max(0, Math.min(7, Math.round(obj.sl))) : 0;
+    const sw: boolean = obj.sw === 1;
     return {
       state: s,
       boilerTemp: b,
@@ -660,7 +1000,10 @@ export function parseOliwareFrame(raw: string): OliwareFrame | null {
       refilling: rf,
       paddle: pad,
       curStep: cs,
-      totalSteps: ts
+      totalSteps: ts,
+      steamEnabled: se,
+      steamLevel: sl,
+      steamWeekendAuto: sw
     };
   } catch (e) {
     return null;
@@ -672,6 +1015,11 @@ export class OliwareClient {
   private url: string = '';
   private wantConnected: boolean = false;
   private reconnectTimer: number = -1;
+  private watchdogTimer: number = -1;
+  private lastFrameMs: number = 0;
+  private lastFrameState: number = 0;
+  private openStartMs: number = 0;
+  private failCount: number = 0;
 
   onStatus: (connected: boolean, text: string) => void = () => {};
   onFrame: (frame: OliwareFrame) => void = () => {};
@@ -685,13 +1033,16 @@ export class OliwareClient {
     }
     this.url = nextUrl;
     this.wantConnected = true;
+    this.failCount = 0;
     this.clearReconnect();
+    this.startWatchdog();
     this.openSocket();
   }
 
   disconnect(): void {
     this.wantConnected = false;
     this.clearReconnect();
+    this.clearWatchdog();
     this.closeSocket();
     this.onStatus(false, '未连接');
   }
@@ -703,16 +1054,48 @@ export class OliwareClient {
     }
   }
 
+  private clearWatchdog(): void {
+    if (this.watchdogTimer !== -1) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = -1;
+    }
+  }
+
+  private startWatchdog(): void {
+    this.clearWatchdog();
+    this.watchdogTimer = setInterval(() => {
+      if (!this.wantConnected || this.ws === null) {
+        return;
+      }
+      const now: number = Date.now();
+      if (this.lastFrameMs > 0) {
+        const limitMs: number = (this.lastFrameState === 1 || this.lastFrameState === 2) ? 1500 : 3000;
+        if (now - this.lastFrameMs > limitMs) {
+          this.lastFrameMs = 0;
+          this.closeSocket();
+          this.onStatus(false, '连接超时，重连中…');
+          this.openSocket();
+        }
+      } else if (this.openStartMs > 0 && now - this.openStartMs > 4500) {
+        this.failCount++;
+        this.closeSocket();
+        this.onStatus(false, '连接超时，重连中…');
+        this.scheduleReconnect();
+      }
+    }, 500);
+  }
+
   private scheduleReconnect(): void {
     if (!this.wantConnected || this.reconnectTimer !== -1) {
       return;
     }
+    const delay: number = this.failCount <= 1 ? 1000 : 2500;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = -1;
       if (this.wantConnected) {
         this.openSocket();
       }
-    }, 3000);
+    }, delay);
   }
 
   private closeSocket(): void {
@@ -729,6 +1112,8 @@ export class OliwareClient {
 
   private openSocket(): void {
     this.closeSocket();
+    this.lastFrameMs = 0;
+    this.openStartMs = Date.now();
     this.onStatus(false, '连接中…');
     try {
       const sock: webSocket.WebSocket = webSocket.createWebSocket();
@@ -738,6 +1123,8 @@ export class OliwareClient {
         if (this.ws !== sock) {
           return;
         }
+        this.lastFrameMs = Date.now();
+        this.failCount = 0;
         this.onStatus(true, '已连接');
       });
 
@@ -747,6 +1134,9 @@ export class OliwareClient {
         }
         const frame: OliwareFrame | null = parseOliwareFrame(value);
         if (frame !== null) {
+          this.lastFrameMs = Date.now();
+          this.lastFrameState = frame.state;
+          this.failCount = 0;
           this.onFrame(frame);
         }
       });
@@ -756,6 +1146,8 @@ export class OliwareClient {
           return;
         }
         this.ws = null;
+        this.lastFrameMs = 0;
+        this.failCount++;
         this.onStatus(false, this.wantConnected ? '断开，重连中…' : '未连接');
         this.scheduleReconnect();
       });
@@ -766,6 +1158,8 @@ export class OliwareClient {
           return;
         }
         this.ws = null;
+        this.lastFrameMs = 0;
+        this.failCount++;
         this.onStatus(false, this.wantConnected ? '连接异常，重连中…' : '未连接');
         this.scheduleReconnect();
       });
@@ -774,12 +1168,15 @@ export class OliwareClient {
         if (err && this.ws === sock) {
           hilog.warn(0x0000, TAG, 'ws connect failed: %{public}s', JSON.stringify(err));
           this.ws = null;
+          this.lastFrameMs = 0;
+          this.failCount++;
           this.onStatus(false, '连接失败，重连中…');
           this.scheduleReconnect();
         }
       });
     } catch (e) {
       hilog.warn(0x0000, TAG, 'ws create failed: %{public}s', JSON.stringify(e));
+      this.failCount++;
       this.onStatus(false, '连接失败');
       this.scheduleReconnect();
     }

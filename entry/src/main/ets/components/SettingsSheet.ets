@@ -3,7 +3,10 @@
  * AI 调参接口、NAS 同步、本地离线 JSON 备份导出/导入恢复、署名昵称以及关于说明。
  */
 import { DEFAULT_SYNC_URL } from '../data/Repo';
-import { fetchOliwareDiag } from '../data/OliwareClient';
+import {
+  fetchOliwareDiag, fetchOliwareMaintenance, fetchOliwareSteam,
+  OliwareMaintenance, OliwareSteamState, resetOliwareMaintenance, setOliwareSteam
+} from '../data/OliwareClient';
 import { Theme, themeOf } from '../model/Model';
 import { dispProfileName, PROFILE_ZH_MAP, sanitizeProfileAliases } from '../model/Logic';
 
@@ -57,7 +60,9 @@ export struct SettingsSheet {
   onExportBackup: () => void = () => {};
   onImportBackup: () => void = () => {};
   onBackupMachine: () => void = () => {};
+  onRestoreMachineProfiles: () => void = () => {};
   onSaveNickname: () => void = () => {};
+  onToast: (msg: string) => void = () => {};
   onClose: () => void = () => {};
 
   @State subPage: string = 'main'; // 'main' | 'about' | 'aliases'
@@ -66,6 +71,11 @@ export struct SettingsSheet {
   @State newZhName: string = '';
   @State diagBusy: boolean = false;
   @State diagText: string = '';
+  @State steamWeekendAuto: boolean = false;
+  @State steamLoaded: boolean = false;
+  @State steamBusy: boolean = false;
+  @State maint: OliwareMaintenance | null = null;
+  @State maintBusy: boolean = false;
 
   private t(): Theme {
     return themeOf(this.themeName);
@@ -129,6 +139,62 @@ export struct SettingsSheet {
     });
     this.onSaveProfileAliases(sanitizeProfileAliases(out));
     this.subPage = 'main';
+  }
+
+  aboutToAppear(): void {
+    if (this.machineHost.trim() !== '') {
+      this.loadMachineControlState();
+    }
+  }
+
+  private async loadMachineControlState(): Promise<void> {
+    if (this.machineHost.trim() === '') {
+      return;
+    }
+    this.maintBusy = true;
+    const steamRes: OliwareSteamState | null = await fetchOliwareSteam(this.machineHost);
+    if (steamRes !== null) {
+      this.steamWeekendAuto = steamRes.weekendAuto;
+      this.steamLoaded = true;
+    }
+    const maintRes: OliwareMaintenance | null = await fetchOliwareMaintenance(this.machineHost);
+    if (maintRes !== null) {
+      this.maint = maintRes;
+    }
+    this.maintBusy = false;
+  }
+
+  private async handleToggleWeekendSteam(on: boolean): Promise<void> {
+    if (this.steamBusy || this.machineHost.trim() === '') {
+      return;
+    }
+    const prev: boolean = this.steamWeekendAuto;
+    this.steamWeekendAuto = on;
+    this.steamBusy = true;
+    const ok: boolean = await setOliwareSteam(this.machineHost, { weekendAuto: on });
+    this.steamBusy = false;
+    if (ok) {
+      this.steamLoaded = true;
+      this.onToast(on ? '已开启周末自动启蒸汽' : '已关闭周末自动启蒸汽');
+    } else {
+      this.steamWeekendAuto = prev;
+      this.onToast('设置蒸汽策略失败，请确认咖啡机在线');
+    }
+  }
+
+  private async handleResetMaint(target: string, label: string): Promise<void> {
+    if (this.maintBusy || this.machineHost.trim() === '') {
+      return;
+    }
+    this.maintBusy = true;
+    const res: OliwareMaintenance | null = await resetOliwareMaintenance(this.machineHost, target);
+    this.maintBusy = false;
+    if (res !== null) {
+      this.maint = res;
+      this.onToast(`已重置「${label}」计数`);
+    } else {
+      this.onToast(`重置${label}计数失败，请确认咖啡机在线`);
+    }
   }
 
   private async handleLoadDiag(): Promise<void> {
@@ -281,6 +347,93 @@ export struct SettingsSheet {
             }
             .width('100%').margin({ top: 8 })
 
+            if (this.machineHost.trim() !== '') {
+              Column({ space: 6 }) {
+                Row() {
+                  Column({ space: 2 }) {
+                    Text('周末自动启蒸汽').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+                    Text('开启后周六/周日开机自动启蒸汽，工作日默认关闭省电降热')
+                      .tinyText(this.t().faint)
+                  }
+                  .alignItems(HorizontalAlign.Start).layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.steamWeekendAuto })
+                    .selectedColor(this.t().brand)
+                    .enabled(!this.steamBusy)
+                    .onChange((on: boolean) => {
+                      if (on !== this.steamWeekendAuto) {
+                        this.handleToggleWeekendSteam(on);
+                      }
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%').padding(10)
+              .backgroundColor(this.t().soft)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(9).margin({ top: 8 })
+
+              Column({ space: 8 }) {
+                Row() {
+                  Text('耗材与保养计数').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+                  if (this.maint !== null) {
+                    Text(` · 原厂累计 ${this.maint.totalShots} 杯`)
+                      .fontSize(11.5).fontColor(this.t().brand)
+                  }
+                  Blank()
+                  Text(this.maintBusy ? '读取中…' : '刷新')
+                    .fontSize(11.5).fontColor(this.t().brand)
+                    .onClick(() => this.loadMachineControlState())
+                }
+                .width('100%')
+
+                if (this.maint !== null) {
+                  Row({ space: 6 }) {
+                    Column({ space: 4 }) {
+                      Text('距上次反冲洗').tinyText(this.t().muted)
+                      Text(`${this.maint.sinceBackflush} 杯`)
+                        .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                      Text('重置').fontSize(11).fontColor(this.t().brand)
+                        .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                        .backgroundColor(this.t().soft).borderRadius(10)
+                        .onClick(() => this.handleResetMaint('backflush', '反冲洗'))
+                    }
+                    .layoutWeight(1).padding(8).backgroundColor(this.t().field).borderRadius(8)
+
+                    Column({ space: 4 }) {
+                      Text('距上次除垢').tinyText(this.t().muted)
+                      Text(`${this.maint.sinceDescale} 杯`)
+                        .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                      Text('重置').fontSize(11).fontColor(this.t().brand)
+                        .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                        .backgroundColor(this.t().soft).borderRadius(10)
+                        .onClick(() => this.handleResetMaint('descale', '除垢'))
+                    }
+                    .layoutWeight(1).padding(8).backgroundColor(this.t().field).borderRadius(8)
+
+                    Column({ space: 4 }) {
+                      Text('距上次换滤芯').tinyText(this.t().muted)
+                      Text(`${this.maint.sinceFilter} 杯`)
+                        .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                      Text('重置').fontSize(11).fontColor(this.t().brand)
+                        .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                        .backgroundColor(this.t().soft).borderRadius(10)
+                        .onClick(() => this.handleResetMaint('filter', '滤芯'))
+                    }
+                    .layoutWeight(1).padding(8).backgroundColor(this.t().field).borderRadius(8)
+                  }
+                  .width('100%')
+                } else {
+                  Text('点击右上角「刷新」读取咖啡机累计杯数与保养计数。').tinyText(this.t().faint)
+                }
+                Text('累计杯数读取机内原厂计数（/o1y/shot_next.bin），保养基线存机内 NVS。')
+                  .tinyText(this.t().faint)
+              }
+              .width('100%').padding(10)
+              .backgroundColor(this.t().soft)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(9).margin({ top: 8 })
+            }
+
             if (this.diagText !== '') {
               Column({ space: 6 }) {
                 Row() {
@@ -398,11 +551,30 @@ export struct SettingsSheet {
               .tinyText(this.t().faint).margin({ top: 4 })
 
             if (this.machineHost.trim() !== '') {
-              Button('一键备份咖啡机方案与历史 (.bin)')
-                .softBtn(this.t().soft, this.t().brand, this.t().line)
-                .width('100%').height(38).margin({ top: 8 })
-                .onClick(() => this.onBackupMachine())
-              Text('只读导出机内 profiles.bin 与全部历史萃取 .bin 打包存档到本地，不依赖官方云端。')
+              Row({ space: 8 }) {
+                Button('备份方案与历史 (.bin)')
+                  .softBtn(this.t().soft, this.t().brand, this.t().line)
+                  .layoutWeight(1).height(38)
+                  .onClick(() => this.onBackupMachine())
+                Button('恢复方案库 (.bin)')
+                  .softBtn(this.t().soft, this.t().ink, this.t().line)
+                  .layoutWeight(1).height(38)
+                  .onClick(() => {
+                    this.getUIContext().showAlertDialog({
+                      title: '确认覆盖机内方案库？',
+                      message: '恢复操作会用备份文件中的方案覆盖当前咖啡机里的全部方案（需机器处于待机态），建议先做好备份。',
+                      autoCancel: true,
+                      primaryButton: { value: '取消', action: () => {} },
+                      secondaryButton: {
+                        value: '继续选择文件',
+                        fontColor: this.t().danger,
+                        action: () => this.onRestoreMachineProfiles()
+                      }
+                    });
+                  })
+              }
+              .width('100%').margin({ top: 8 })
+              Text('支持只读导出机内 profiles.bin 与历史萃取，或将备份的 .bin / JSON 方案库一键写回待机中的咖啡机。')
                 .tinyText(this.t().faint).margin({ top: 4 })
             }
 

@@ -10,7 +10,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { syncSystemBarTheme } from '../entryability/EntryAbility';
 import { DEFAULT_SYNC_URL, Repo, SyncOutcome } from '../data/Repo';
 import { loadAiApiKey, saveAiApiKey, SaveSecretResult } from '../data/SecretStore';
-import { discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup } from '../data/OliwareClient';
+import { discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup, restoreOliwareProfiles } from '../data/OliwareClient';
 import {
   AppDoc, Bean, BeanBatch, BEAN_COLORS, COMMON_TASTE, DEFAULT_BASE, FLAVORS, newDoc,
   OliwareProfileItem, ScreenProfile, Seg, Shot, Theme, themeOf, zeroSensory
@@ -747,6 +747,14 @@ struct Index {
     this.toast(msg);
   }
 
+  private async handleRestoreMachineProfiles(): Promise<void> {
+    if (this.ctx === null) {
+      return;
+    }
+    const msg: string = await restoreOliwareProfiles(this.ctx, this.machineHost);
+    this.toast(msg);
+  }
+
   private async handleDiscoverMachine(): Promise<void> {
     this.toast('正在搜索局域网咖啡机…');
     const found: DiscoveredMachine | null = await discoverOliwareMachine();
@@ -1057,6 +1065,8 @@ struct Index {
       onExportBackup: () => this.handleExportBackup(),
       onImportBackup: () => this.handleImportBackup(),
       onBackupMachine: () => this.handleBackupMachine(),
+      onRestoreMachineProfiles: () => this.handleRestoreMachineProfiles(),
+      onToast: (m: string) => this.toast(m),
       onSaveNickname: () => {
         this.doc.nickname = this.nickInput.trim().slice(0, 16);
         this.commitDoc(false, false, false);
@@ -1283,6 +1293,8 @@ struct Index {
           rev: this.uiRev,
           themeName: this.themeName,
           isWide: this.isWide(),
+          active: this.tab === 0,
+          layoutWidth: this.layoutWidth,
           chartWidth: this.chartWidth(),
           beansCount: this.doc.beans.length,
           hasCurrentBean: this.currentBean() !== null,

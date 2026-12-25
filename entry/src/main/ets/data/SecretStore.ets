@@ -188,7 +188,11 @@ export async function saveAiApiKey(ctx: common.Context, key: string): Promise<Sa
   if (trimmed === '') {
     const removedAsset: boolean = await removeAssetKey();
     const clearedLegacy: boolean = await clearLegacyKey(ctx);
-    return { ok: removedAsset && clearedLegacy, encrypted: removedAsset };
+    let assetEmpty: boolean = removedAsset;
+    if (!removedAsset) {
+      assetEmpty = (await readAssetKey()) === null;
+    }
+    return { ok: (removedAsset || assetEmpty) && clearedLegacy, encrypted: removedAsset };
   }
   const stored: boolean = await writeAssetKey(trimmed);
   if (stored) {

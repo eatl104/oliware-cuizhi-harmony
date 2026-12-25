@@ -5,7 +5,8 @@
  */
 import { vibrator } from '@kit.SensorServiceKit';
 import {
-  fetchOliwareProfiles, OliwareClient, OliwareFrame, switchOliwareProfile, triggerOliwareTare
+  editOliwareProfile, fetchOliwareProfiles, OliwareClient, OliwareFrame,
+  setOliwareSteam, switchOliwareProfile, triggerOliwareTare
 } from '../data/OliwareClient';
 import { OliwareProfileItem, ScreenProfile, ScreenSample, Theme, themeOf } from '../model/Model';
 import {
@@ -41,7 +42,7 @@ export struct MachineLiveCard {
 
   onDoseMeasured: (doseText: string) => void = () => {};
   onProfileCaptured: (profile: ScreenProfile, avgTemp: number, peakBar: number, yieldG: number, profileName: string, brewTarget: number) => void = () => {};
-  onActiveProfileSynced: (profile: OliwareProfileItem | null, liveName: string, liveBrewTarget: number) => void = () => {};
+  onActiveProfileSynced: (profile: OliwareProfileItem | null, liveName: string, liveBrewTarget: number, explicit: boolean) => void = () => {};
   onProfilesLoaded: (profiles: OliwareProfileItem[]) => void = () => {};
   onOpenSettings: () => void = () => {};
   onToast: (msg: string) => void = () => {};
@@ -69,6 +70,14 @@ export struct MachineLiveCard {
   @State curStep: number = 0;
   @State totalSteps: number = 0;
   @State elapsedMs: number = 0;
+  @State steamEnabled: boolean = false;
+  @State steamLevel: number = 0;
+  @State steamBusy: boolean = false;
+  @State profileEditOpen: boolean = false;
+  @State editTemp: string = '';
+  @State editWeight: string = '';
+  @State editPre: string = '';
+  @State editBusy: boolean = false;
   @State recording: boolean = false;
   @State doseArmed: boolean = false;
   @State doseTareG: number = 0;
@@ -86,6 +95,12 @@ export struct MachineLiveCard {
   private profilesFetching: boolean = false;
   private lastSyncedKey: string = '';
   private pendingDesiredProfile: string = '';
+  private profileReloadTimer: number = -1;
+  private forceNextSyncExplicit: boolean = false;
+  private pendingSwitchIdx: number = -1;
+  private pendingSwitchUntil: number = 0;
+  private pendingSteamTarget: number = -1;
+  private pendingSteamUntil: number = 0;
   private recSamples: ScreenSample[] = [];
   private previewSamples: ScreenSample[] = [];
   private previewStartMs: number = 0;
@@ -144,6 +159,10 @@ export struct MachineLiveCard {
   }
 
   aboutToDisappear(): void {
+    if (this.profileReloadTimer !== -1) {
+      clearTimeout(this.profileReloadTimer);
+      this.profileReloadTimer = -1;
+    }
     if (this.client !== null) {
       this.client.disconnect();
       this.client = null;
@@ -209,10 +228,12 @@ export struct MachineLiveCard {
     const ok: boolean = await switchOliwareProfile(this.machineHost, match.idx);
     this.switchingProfile = false;
     if (ok) {
+      this.pendingSwitchIdx = match.idx;
+      this.pendingSwitchUntil = Date.now() + 1500;
       this.profileIdx = match.idx;
       this.profileName = match.name;
       this.lastSyncedKey = '';
-      this.emitActiveProfileSync();
+      this.emitActiveProfileSync(false);
       this.redrawLiveCanvas();
       this.onToast(`已按本豆默认方案切机：${dispProfileName(match.name, this.profileAliases)}`);
     }
@@ -226,13 +247,15 @@ export struct MachineLiveCard {
     try {
       const list: OliwareProfileItem[] = await fetchOliwareProfiles(this.machineHost);
       if (list.length > 0) {
+        const exp: boolean = this.forceNextSyncExplicit;
+        this.forceNextSyncExplicit = false;
         this.profiles = list;
         this.onProfilesLoaded(list);
         const want: string = this.pendingDesiredProfile !== '' ? this.pendingDesiredProfile : this.desiredProfileName.trim();
-        if (want !== '') {
+        if (!exp && want !== '') {
           await this.tryApplyDesiredProfile(want);
         } else {
-          this.emitActiveProfileSync();
+          this.emitActiveProfileSync(exp);
           this.redrawLiveCanvas();
         }
       }
@@ -261,18 +284,18 @@ export struct MachineLiveCard {
     return byActive !== undefined ? byActive : null;
   }
 
-  private emitActiveProfileSync(): void {
+  private emitActiveProfileSync(explicit: boolean = false): void {
     const matched: OliwareProfileItem | null = this.resolveActiveProfile();
     const effName: string = this.profileName !== '' ? this.profileName : (matched !== null ? matched.name : '');
     if (matched === null && effName === '' && this.brewTarget <= 0) {
       return;
     }
     const key: string = `${matched !== null ? matched.idx : -1}|${matched !== null ? matched.name : ''}|${effName}|${this.brewTarget}`;
-    if (key === this.lastSyncedKey) {
+    if (!explicit && key === this.lastSyncedKey) {
       return;
     }
     this.lastSyncedKey = key;
-    this.onActiveProfileSynced(matched, effName, this.brewTarget);
+    this.onActiveProfileSynced(matched, effName, this.brewTarget, explicit);
   }
 
   private async handleSwitchProfile(selIdx: number): Promise<void> {
@@ -288,10 +311,12 @@ export struct MachineLiveCard {
     const ok: boolean = await switchOliwareProfile(this.machineHost, target.idx);
     this.switchingProfile = false;
     if (ok) {
+      this.pendingSwitchIdx = target.idx;
+      this.pendingSwitchUntil = Date.now() + 1500;
       this.profileIdx = target.idx;
       this.profileName = target.name;
       this.lastSyncedKey = '';
-      this.emitActiveProfileSync();
+      this.emitActiveProfileSync(true);
       this.redrawLiveCanvas();
       this.onToast(`已切换方案：${dispProfileName(target.name, this.profileAliases)}`);
     } else {
@@ -321,6 +346,97 @@ export struct MachineLiveCard {
     }
     const ok: boolean = await triggerOliwareTare(this.machineHost);
     this.onToast(ok ? '已发送去皮归零' : '去皮失败，请确认蓝牙秤已连接');
+  }
+
+  private async handleToggleSteam(): Promise<void> {
+    if (!this.connected || this.steamBusy) {
+      return;
+    }
+    if (this.machineState !== 0) {
+      this.onToast('请等待咖啡机待机后再开关蒸汽');
+      return;
+    }
+    const next: boolean = !this.steamEnabled;
+    this.steamBusy = true;
+    const ok: boolean = await setOliwareSteam(this.machineHost, { enabled: next });
+    this.steamBusy = false;
+    if (ok) {
+      this.pendingSteamTarget = next ? 1 : 0;
+      this.pendingSteamUntil = Date.now() + 1500;
+      this.steamEnabled = next;
+      this.hapticTap(30);
+      this.onToast(next ? '已开启蒸汽锅炉' : '已关闭蒸汽锅炉');
+    } else {
+      this.onToast('蒸汽开关失败（请确认机器待机且固件支持）');
+    }
+  }
+
+  private toggleProfileEdit(): void {
+    if (this.profileEditOpen) {
+      this.profileEditOpen = false;
+      return;
+    }
+    const cur: OliwareProfileItem | null = this.resolveActiveProfile();
+    if (cur === null) {
+      this.onToast('暂未获取到当前机内方案');
+      return;
+    }
+    this.editTemp = cur.targetTemp > 0 ? `${cur.targetTemp}` : (this.brewTarget > 0 ? `${Math.round(this.brewTarget)}` : '93');
+    this.editWeight = cur.targetWeight > 0 ? `${cur.targetWeight}` : '0';
+    this.editPre = `${cur.preinfSec >= 0 ? cur.preinfSec : 0}`;
+    this.profileEditOpen = true;
+  }
+
+  private async saveProfileEdit(): Promise<void> {
+    if (!this.connected || this.editBusy) {
+      return;
+    }
+    if (this.machineState !== 0) {
+      this.onToast('请等待咖啡机待机后再写入方案参数');
+      return;
+    }
+    const cur: OliwareProfileItem | null = this.resolveActiveProfile();
+    if (cur === null) {
+      return;
+    }
+    const tc: number = parseFloat(this.editTemp);
+    const tw: number = parseFloat(this.editWeight);
+    const pre: number = parseFloat(this.editPre);
+    if (isNaN(tc) || tc < 50 || tc > 98) {
+      this.onToast('水温需在 50~98 °C 之间');
+      return;
+    }
+    if (isNaN(tw) || tw < 0 || tw > 250) {
+      this.onToast('目标液重需在 0~250 g 之间');
+      return;
+    }
+    if (isNaN(pre) || pre < 0 || pre > 30) {
+      this.onToast('预浸时间需在 0~30 s 之间');
+      return;
+    }
+    this.editBusy = true;
+    const ok: boolean = await editOliwareProfile(this.machineHost, {
+      idx: cur.idx,
+      tc: Math.round(tc),
+      tw: Math.round(tw),
+      pre: Math.round(pre)
+    });
+    this.editBusy = false;
+    if (ok) {
+      this.profileEditOpen = false;
+      this.onToast(`已写入机内方案：${Math.round(tc)}°C · ${Math.round(tw)}g · 预浸 ${Math.round(pre)}s`);
+      if (this.profileReloadTimer !== -1) {
+        clearTimeout(this.profileReloadTimer);
+      }
+      this.forceNextSyncExplicit = true;
+      this.profileReloadTimer = setTimeout(() => {
+        this.profileReloadTimer = -1;
+        this.lastSyncedKey = '';
+        this.loadMachineProfiles();
+      }, 450);
+    } else {
+      this.onToast('写入方案参数失败（请确认机器处于待机态）');
+    }
   }
 
   private toggleDose(): void {
@@ -590,19 +706,34 @@ export struct MachineLiveCard {
       this.brewTarget = f.brewTarget;
       profileChanged = true;
     }
-    if (f.profileIdx >= 0 && this.profileIdx !== f.profileIdx) {
-      this.profileIdx = f.profileIdx;
-      profileChanged = true;
+    const nowWall: number = Date.now();
+    let skipStaleProfile: boolean = false;
+    if (this.pendingSwitchIdx >= 0) {
+      if (f.profileIdx === this.pendingSwitchIdx) {
+        this.pendingSwitchIdx = -1;
+        this.pendingSwitchUntil = 0;
+      } else if (nowWall < this.pendingSwitchUntil) {
+        skipStaleProfile = true;
+      } else {
+        this.pendingSwitchIdx = -1;
+        this.pendingSwitchUntil = 0;
+      }
     }
-    if (f.profileName !== '' && this.profileName !== f.profileName) {
-      this.profileName = f.profileName;
-      profileChanged = true;
+    if (!skipStaleProfile) {
+      if (f.profileIdx >= 0 && this.profileIdx !== f.profileIdx) {
+        this.profileIdx = f.profileIdx;
+        profileChanged = true;
+      }
+      if (f.profileName !== '' && this.profileName !== f.profileName) {
+        this.profileName = f.profileName;
+        profileChanged = true;
+      }
     }
     if (this.profiles.length === 0 && !this.profilesFetching && (f.profileIdx >= 0 || f.profileName !== '')) {
       this.loadMachineProfiles();
     }
     if (profileChanged) {
-      this.emitActiveProfileSync();
+      this.emitActiveProfileSync(false);
     }
     if (this.faultCode !== f.fault) {
       this.faultCode = f.fault;
@@ -615,6 +746,25 @@ export struct MachineLiveCard {
     }
     if (this.totalSteps !== f.totalSteps) {
       this.totalSteps = f.totalSteps;
+    }
+    let skipStaleSteam: boolean = false;
+    if (this.pendingSteamTarget >= 0) {
+      const fSteamNum: number = f.steamEnabled ? 1 : 0;
+      if (fSteamNum === this.pendingSteamTarget) {
+        this.pendingSteamTarget = -1;
+        this.pendingSteamUntil = 0;
+      } else if (nowWall < this.pendingSteamUntil) {
+        skipStaleSteam = true;
+      } else {
+        this.pendingSteamTarget = -1;
+        this.pendingSteamUntil = 0;
+      }
+    }
+    if (!skipStaleSteam && this.steamEnabled !== f.steamEnabled) {
+      this.steamEnabled = f.steamEnabled;
+    }
+    if (this.steamLevel !== f.steamLevel) {
+      this.steamLevel = f.steamLevel;
     }
     const el100: number = Math.round(f.elapsedMs / 100) * 100;
     if (this.elapsedMs !== el100) {
@@ -1031,6 +1181,62 @@ export struct MachineLiveCard {
   }
 
   @Builder
+  profileQuickEditPanel() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Column({ space: 2 }) {
+          Text('水温 °C').fontSize(10.5).fontColor(this.t().muted)
+          TextInput({ text: this.editTemp })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(32).fontSize(13).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(7)
+            .padding({ left: 8, right: 8 })
+            .onChange((v: string) => { this.editTemp = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+
+        Column({ space: 2 }) {
+          Text('液重 g').fontSize(10.5).fontColor(this.t().muted)
+          TextInput({ text: this.editWeight })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(32).fontSize(13).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(7)
+            .padding({ left: 8, right: 8 })
+            .onChange((v: string) => { this.editWeight = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+
+        Column({ space: 2 }) {
+          Text('预浸 s').fontSize(10.5).fontColor(this.t().muted)
+          TextInput({ text: this.editPre })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(32).fontSize(13).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(7)
+            .padding({ left: 8, right: 8 })
+            .onChange((v: string) => { this.editPre = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+
+      Row({ space: 6 }) {
+        Button(this.editBusy ? '写入中…' : '写入机内方案')
+          .height(30).fontSize(12).fontWeight(FontWeight.Medium)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(15)
+          .layoutWeight(1)
+          .enabled(!this.editBusy && this.machineState === 0)
+          .onClick(() => this.saveProfileEdit())
+        Button('取消')
+          .softBtn(this.t().field, this.t().muted, this.t().line)
+          .height(30).fontSize(12)
+          .onClick(() => { this.profileEditOpen = false; })
+      }
+      .width('100%')
+    }
+    .width('100%').padding(9)
+    .backgroundColor(this.t().soft)
+    .border({ width: 1, color: this.t().line })
+    .borderRadius(10)
+  }
+
+  @Builder
   actionButtonsRow(compact: boolean) {
     Row({ space: compact ? 5 : 6 }) {
       Button(this.connected ? '断开' : '连接')
@@ -1258,20 +1464,41 @@ export struct MachineLiveCard {
               }
               .alignItems(HorizontalAlign.Start).layoutWeight(1)
 
-              if (this.connected && this.profiles.length > 1) {
-                Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
-                  return { value: dispProfileName(p.name, this.profileAliases) };
-                }))
-                  .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
-                    (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
-                  .value('切换方案')
-                  .enabled(this.machineState === 0 && !this.switchingProfile)
-                  .height(30).font({ size: 11.5 }).fontColor(this.t().brand)
-                  .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
+              if (this.connected) {
+                Row({ space: 6 }) {
+                  Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
+                    .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
+                      this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
+                    .height(30).fontSize(11.5)
+                    .enabled(this.machineState === 0 && !this.steamBusy)
+                    .onClick(() => this.handleToggleSteam())
+                  if (this.profiles.length > 0) {
+                    Button(this.profileEditOpen ? '收起调参' : '调参')
+                      .softBtn(this.t().soft, this.t().brand, this.t().line)
+                      .height(30).fontSize(11.5)
+                      .enabled(this.machineState === 0)
+                      .onClick(() => this.toggleProfileEdit())
+                  }
+                  if (this.profiles.length > 1) {
+                    Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
+                      return { value: dispProfileName(p.name, this.profileAliases) };
+                    }))
+                      .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
+                        (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
+                      .value('切换方案')
+                      .enabled(this.machineState === 0 && !this.switchingProfile)
+                      .height(30).font({ size: 11.5 }).fontColor(this.t().brand)
+                      .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
+                  }
+                }
               }
             }
             .width('100%')
             .alignItems(VerticalAlign.Bottom)
+
+            if (this.connected && this.profileEditOpen) {
+              this.profileQuickEditPanel()
+            }
 
             Row() {
               Text('萃取曲线').fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().muted)
@@ -1368,21 +1595,42 @@ export struct MachineLiveCard {
         }
         .width('100%').margin({ top: 6 })
 
-        if (this.connected && this.profiles.length > 1) {
-          Row({ space: 8 }) {
-            Text('机内方案').tinyText(this.t().muted)
-            Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
-              return { value: dispProfileName(p.name, this.profileAliases) };
-            }))
-              .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
-                (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
-              .value(this.profileName !== ''
-                ? dispProfileName(this.profileName, this.profileAliases)
-                : dispProfileName(this.profiles[0].name, this.profileAliases))
-              .enabled(this.machineState === 0 && !this.switchingProfile)
-              .height(30).font({ size: 12 }).fontColor(this.t().brand)
-              .layoutWeight(1)
-              .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
+        if (this.connected) {
+          Row({ space: 6 }) {
+            Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
+              .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
+                this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
+              .height(30).fontSize(11.5)
+              .enabled(this.machineState === 0 && !this.steamBusy)
+              .onClick(() => this.handleToggleSteam())
+            if (this.profiles.length > 0) {
+              Button(this.profileEditOpen ? '收起' : '调参')
+                .softBtn(this.t().soft, this.t().brand, this.t().line)
+                .height(30).fontSize(11.5)
+                .enabled(this.machineState === 0)
+                .onClick(() => this.toggleProfileEdit())
+            }
+            if (this.profiles.length > 1) {
+              Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
+                return { value: dispProfileName(p.name, this.profileAliases) };
+              }))
+                .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
+                  (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
+                .value(this.profileName !== ''
+                  ? dispProfileName(this.profileName, this.profileAliases)
+                  : dispProfileName(this.profiles[0].name, this.profileAliases))
+                .enabled(this.machineState === 0 && !this.switchingProfile)
+                .height(30).font({ size: 12 }).fontColor(this.t().brand)
+                .layoutWeight(1)
+                .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
+            }
+          }
+          .width('100%').margin({ top: 6 })
+        }
+
+        if (this.connected && this.profileEditOpen) {
+          Column() {
+            this.profileQuickEditPanel()
           }
           .width('100%').margin({ top: 6 })
         }
