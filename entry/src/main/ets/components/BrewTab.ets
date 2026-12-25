@@ -2061,11 +2061,11 @@ export struct BrewTab {
 
                 this.capturedCurveCard()
 
-                Button(this.editingId !== '' ? '保存这杯的修改' : '保存这一杯')
+                Button(this.editingId !== '' ? '打开编辑这杯' : '打开「记一杯」核对并保存')
                   .width('100%').height(46).fontSize(15).fontWeight(FontWeight.Bold)
                   .fontColor(WIDE_ON_GOLD).backgroundColor(WIDE_GOLD).borderRadius(14)
                   .margin({ top: 4, bottom: 8 })
-                  .onClick(() => this.handleSave(false))
+                  .onClick(() => this.openRoomy())
               }
               .width('100%')
               .constraintSize({ maxWidth: 560 })

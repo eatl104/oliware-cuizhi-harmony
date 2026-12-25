@@ -467,14 +467,19 @@ export async function restoreOliwareProfiles(ctx: common.UIAbilityContext, hostI
       raw.length === 2 + raw[1] * 67) {
       binBytes = raw;
     } else {
-      const text: string = util.TextDecoder.create('utf-8').decodeToString(raw);
-      const bundle: MachineBackupBundle = JSON.parse(text) as MachineBackupBundle;
-      if (bundle && typeof bundle.profilesBinBase64 === 'string' && bundle.profilesBinBase64 !== '') {
-        const decoded: Uint8Array = new util.Base64Helper().decodeSync(bundle.profilesBinBase64);
-        if (decoded.length >= 69 && decoded.length <= 1677 && decoded[0] === 1 && decoded[1] >= 1 && decoded[1] <= 25 &&
-          decoded.length === 2 + decoded[1] * 67) {
-          binBytes = decoded;
+      try {
+        const text: string = util.TextDecoder.create('utf-8').decodeToString(raw);
+        const bundle: MachineBackupBundle = JSON.parse(text) as MachineBackupBundle;
+        if (bundle && typeof bundle.profilesBinBase64 === 'string' && bundle.profilesBinBase64 !== '') {
+          const decoded: Uint8Array = new util.Base64Helper().decodeSync(bundle.profilesBinBase64);
+          if (decoded.length >= 69 && decoded.length <= 1677 && decoded[0] === 1 && decoded[1] >= 1 && decoded[1] <= 25 &&
+            decoded.length === 2 + decoded[1] * 67) {
+            binBytes = decoded;
+          }
         }
+      } catch (parseErr) {
+        hilog.info(0x0000, TAG, 'backup file is neither valid profiles.bin nor backup JSON: %{public}s', JSON.stringify(parseErr));
+        binBytes = null;
       }
     }
   } catch (e) {
@@ -1072,9 +1077,10 @@ export class OliwareClient {
         const limitMs: number = (this.lastFrameState === 1 || this.lastFrameState === 2) ? 1500 : 3000;
         if (now - this.lastFrameMs > limitMs) {
           this.lastFrameMs = 0;
+          this.failCount++;
           this.closeSocket();
           this.onStatus(false, '连接超时，重连中…');
-          this.openSocket();
+          this.scheduleReconnect();
         }
       } else if (this.openStartMs > 0 && now - this.openStartMs > 4500) {
         this.failCount++;
@@ -1089,7 +1095,7 @@ export class OliwareClient {
     if (!this.wantConnected || this.reconnectTimer !== -1) {
       return;
     }
-    const delay: number = this.failCount <= 1 ? 1000 : 2500;
+    const delay: number = this.failCount <= 1 ? 1000 : (this.failCount <= 3 ? 2500 : 5000);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = -1;
       if (this.wantConnected) {

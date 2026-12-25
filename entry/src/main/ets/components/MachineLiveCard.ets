@@ -229,7 +229,7 @@ export struct MachineLiveCard {
     this.switchingProfile = false;
     if (ok) {
       this.pendingSwitchIdx = match.idx;
-      this.pendingSwitchUntil = Date.now() + 1500;
+      this.pendingSwitchUntil = Date.now() + 2500;
       this.profileIdx = match.idx;
       this.profileName = match.name;
       this.lastSyncedKey = '';
@@ -312,7 +312,7 @@ export struct MachineLiveCard {
     this.switchingProfile = false;
     if (ok) {
       this.pendingSwitchIdx = target.idx;
-      this.pendingSwitchUntil = Date.now() + 1500;
+      this.pendingSwitchUntil = Date.now() + 2500;
       this.profileIdx = target.idx;
       this.profileName = target.name;
       this.lastSyncedKey = '';
@@ -362,7 +362,7 @@ export struct MachineLiveCard {
     this.steamBusy = false;
     if (ok) {
       this.pendingSteamTarget = next ? 1 : 0;
-      this.pendingSteamUntil = Date.now() + 1500;
+      this.pendingSteamUntil = Date.now() + 2500;
       this.steamEnabled = next;
       this.hapticTap(30);
       this.onToast(next ? '已开启蒸汽锅炉' : '已关闭蒸汽锅炉');
@@ -382,7 +382,7 @@ export struct MachineLiveCard {
       return;
     }
     this.editTemp = cur.targetTemp > 0 ? `${cur.targetTemp}` : (this.brewTarget > 0 ? `${Math.round(this.brewTarget)}` : '93');
-    this.editWeight = cur.targetWeight > 0 ? `${cur.targetWeight}` : '0';
+    this.editWeight = cur.targetWeight > 0 ? `${cur.targetWeight}` : '';
     this.editPre = `${cur.preinfSec >= 0 ? cur.preinfSec : 0}`;
     this.profileEditOpen = true;
   }
@@ -400,14 +400,16 @@ export struct MachineLiveCard {
       return;
     }
     const tc: number = parseFloat(this.editTemp);
-    const tw: number = parseFloat(this.editWeight);
+    const weightStr: string = this.editWeight.trim();
+    const hasTw: boolean = weightStr !== '';
+    const tw: number = hasTw ? parseFloat(weightStr) : -1;
     const pre: number = parseFloat(this.editPre);
     if (isNaN(tc) || tc < 50 || tc > 98) {
       this.onToast('水温需在 50~98 °C 之间');
       return;
     }
-    if (isNaN(tw) || tw < 0 || tw > 250) {
-      this.onToast('目标液重需在 0~250 g 之间');
+    if (hasTw && (isNaN(tw) || tw < 1 || tw > 250)) {
+      this.onToast('目标液重需在 1~250 g 之间，留空则不修改');
       return;
     }
     if (isNaN(pre) || pre < 0 || pre > 30) {
@@ -415,16 +417,21 @@ export struct MachineLiveCard {
       return;
     }
     this.editBusy = true;
-    const ok: boolean = await editOliwareProfile(this.machineHost, {
+    const ok: boolean = await editOliwareProfile(this.machineHost, hasTw ? {
       idx: cur.idx,
       tc: Math.round(tc),
       tw: Math.round(tw),
+      pre: Math.round(pre)
+    } : {
+      idx: cur.idx,
+      tc: Math.round(tc),
       pre: Math.round(pre)
     });
     this.editBusy = false;
     if (ok) {
       this.profileEditOpen = false;
-      this.onToast(`已写入机内方案：${Math.round(tc)}°C · ${Math.round(tw)}g · 预浸 ${Math.round(pre)}s`);
+      const twMsg: string = hasTw ? ` · ${Math.round(tw)}g` : '';
+      this.onToast(`已写入机内方案：${Math.round(tc)}°C${twMsg} · 预浸 ${Math.round(pre)}s`);
       if (this.profileReloadTimer !== -1) {
         clearTimeout(this.profileReloadTimer);
       }
@@ -1196,7 +1203,8 @@ export struct MachineLiveCard {
 
         Column({ space: 2 }) {
           Text('液重 g').fontSize(10.5).fontColor(this.t().muted)
-          TextInput({ text: this.editWeight })
+          TextInput({ text: this.editWeight, placeholder: '留空不改' })
+            .placeholderColor(this.t().faint)
             .type(InputType.NUMBER_DECIMAL)
             .height(32).fontSize(13).fontColor(this.t().ink)
             .backgroundColor(this.t().field).borderRadius(7)

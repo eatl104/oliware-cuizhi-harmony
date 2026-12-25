@@ -72,7 +72,6 @@ export struct SettingsSheet {
   @State diagBusy: boolean = false;
   @State diagText: string = '';
   @State steamWeekendAuto: boolean = false;
-  @State steamLoaded: boolean = false;
   @State steamBusy: boolean = false;
   @State maint: OliwareMaintenance | null = null;
   @State maintBusy: boolean = false;
@@ -155,7 +154,6 @@ export struct SettingsSheet {
     const steamRes: OliwareSteamState | null = await fetchOliwareSteam(this.machineHost);
     if (steamRes !== null) {
       this.steamWeekendAuto = steamRes.weekendAuto;
-      this.steamLoaded = true;
     }
     const maintRes: OliwareMaintenance | null = await fetchOliwareMaintenance(this.machineHost);
     if (maintRes !== null) {
@@ -174,12 +172,30 @@ export struct SettingsSheet {
     const ok: boolean = await setOliwareSteam(this.machineHost, { weekendAuto: on });
     this.steamBusy = false;
     if (ok) {
-      this.steamLoaded = true;
       this.onToast(on ? '已开启周末自动启蒸汽' : '已关闭周末自动启蒸汽');
     } else {
       this.steamWeekendAuto = prev;
       this.onToast('设置蒸汽策略失败，请确认咖啡机在线');
     }
+  }
+
+  private confirmResetMaint(target: string, label: string): void {
+    if (this.maintBusy || this.machineHost.trim() === '') {
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: `确认重置「${label}」计数？`,
+      message: `将把咖啡机内 NVS 保存的${label}基线更新为当前累计杯数，重置后距上次${label}将归零。`,
+      autoCancel: true,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '确认重置',
+        fontColor: this.t().danger,
+        action: () => {
+          this.handleResetMaint(target, label);
+        }
+      }
+    });
   }
 
   private async handleResetMaint(target: string, label: string): Promise<void> {
@@ -395,7 +411,7 @@ export struct SettingsSheet {
                       Text('重置').fontSize(11).fontColor(this.t().brand)
                         .padding({ left: 8, right: 8, top: 2, bottom: 2 })
                         .backgroundColor(this.t().soft).borderRadius(10)
-                        .onClick(() => this.handleResetMaint('backflush', '反冲洗'))
+                        .onClick(() => this.confirmResetMaint('backflush', '反冲洗'))
                     }
                     .layoutWeight(1).padding(8).backgroundColor(this.t().field).borderRadius(8)
 
@@ -406,7 +422,7 @@ export struct SettingsSheet {
                       Text('重置').fontSize(11).fontColor(this.t().brand)
                         .padding({ left: 8, right: 8, top: 2, bottom: 2 })
                         .backgroundColor(this.t().soft).borderRadius(10)
-                        .onClick(() => this.handleResetMaint('descale', '除垢'))
+                        .onClick(() => this.confirmResetMaint('descale', '除垢'))
                     }
                     .layoutWeight(1).padding(8).backgroundColor(this.t().field).borderRadius(8)
 
@@ -417,7 +433,7 @@ export struct SettingsSheet {
                       Text('重置').fontSize(11).fontColor(this.t().brand)
                         .padding({ left: 8, right: 8, top: 2, bottom: 2 })
                         .backgroundColor(this.t().soft).borderRadius(10)
-                        .onClick(() => this.handleResetMaint('filter', '滤芯'))
+                        .onClick(() => this.confirmResetMaint('filter', '滤芯'))
                     }
                     .layoutWeight(1).padding(8).backgroundColor(this.t().field).borderRadius(8)
                   }
