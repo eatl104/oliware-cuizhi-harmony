@@ -27,7 +27,7 @@ const FLOW_PRESETS: number[] = [1.5, 2.0, 2.5, 3.0, 4.0];
 
 @Component
 export struct ProfileEditorSheet {
-  @Prop themeName: string = 'obsidian';
+  @Prop @Watch('redrawCurve') themeName: string = 'obsidian';
   @Prop machineHost: string = '';
   @Prop machineState: number = 0;
   @Prop profile: OliwareProfileItem | null = null;
@@ -327,47 +327,6 @@ export struct ProfileEditorSheet {
     return Math.max(5, sum);
   }
 
-  private previewPolylinePoints(w: number, h: number): Array<Array<number>> {
-    const padX: number = 10;
-    const padTop: number = 14;
-    const padBot: number = 14;
-    const plotW: number = Math.max(40, w - padX * 2);
-    const plotH: number = Math.max(30, h - padTop - padBot);
-    const maxY: number = this.mode === 1 ? 9.5 : 12.0;
-    const totalS: number = this.totalPreviewSec();
-    const pts: Array<Array<number>> = [];
-
-    const toX = (sec: number): number => padX + Math.max(0, Math.min(1, sec / totalS)) * plotW;
-    const toY = (val: number): number => h - padBot - Math.max(0, Math.min(1, val / maxY)) * plotH;
-
-    let t: number = 0;
-    let prevV: number = 0;
-    if (this.pre > 0) {
-      const preV: number = this.mode === 1 ? this.preFlow : (this.soakLvl === 0 ? 1.5 : (this.soakLvl === 2 ? 3.5 : 2.5));
-      pts.push([toX(0), toY(preV)]);
-      t = this.pre;
-      pts.push([toX(t), toY(preV)]);
-      prevV = preV;
-    }
-    for (let i: number = 0; i < this.steps.length; i++) {
-      const s: OliwareProfileDraftStep = this.steps[i];
-      const d: number = Math.max(1, s.durSec);
-      const r: number = Math.max(0, Math.min(d, s.rampSec));
-      if (pts.length === 0) {
-        pts.push([toX(0), toY(r > 0 ? 0 : s.target)]);
-      } else if (r === 0 && prevV !== s.target) {
-        pts.push([toX(t), toY(s.target)]);
-      }
-      if (r > 0) {
-        pts.push([toX(t + r), toY(s.target)]);
-      }
-      t += d;
-      pts.push([toX(t), toY(s.target)]);
-      prevV = s.target;
-    }
-    return pts;
-  }
-
   private async handleSaveCurrent(): Promise<void> {
     if (this.busy) {
       return;
@@ -593,13 +552,6 @@ export struct ProfileEditorSheet {
     this.onToast(`已载入方案「${parsed.name}」（${parsed.steps.length}段），点写入即可生效`);
   }
 
-  private stepExitLabel(s: OliwareProfileDraftStep): string {
-    if (s.cond === 1) return `到 ${Math.round(s.exitVal)}g`;
-    if (s.cond === 2) return `到 ${s.exitVal.toFixed(1)}bar`;
-    if (s.cond === 3) return `到 ${s.exitVal.toFixed(1)}ml/s`;
-    return `${s.durSec}s`;
-  }
-
   @Builder
   stepperRow(label: string, valText: string, onDec: () => void, onInc: () => void) {
     Row({ space: 6 }) {
@@ -677,7 +629,7 @@ export struct ProfileEditorSheet {
       prevY = sy;
     }
     const rawTot: number = Math.max(12, curT);
-    const totT: number = fixedTotT > 0 ? Math.max(fixedTotT, rawTot) : Math.max(20, Math.ceil((rawTot + 4) / 5) * 5);
+    const totT: number = fixedTotT > 0 ? fixedTotT : Math.max(20, Math.ceil((rawTot + 4) / 5) * 5);
     this.curveSegRanges = segRanges;
     this.curveTotT = totT;
     this.curveMaxY = maxY;
@@ -897,7 +849,22 @@ export struct ProfileEditorSheet {
   }
 
   private handleCurveTouch(e: TouchEvent): void {
-    if (!e.touches || e.touches.length === 0 || this.steps.length === 0) {
+    // 抬手或手势被系统取消时（此时 e.touches 通常为空），必须无条件收尾复位拖拽态
+    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      if (this.dragMode !== '' || this.curveDragging) {
+        this.dragMode = '';
+        this.curveDragging = false;
+        this.drawCurveCanvas(0);
+      }
+      return;
+    }
+    if (this.steps.length === 0) {
+      return;
+    }
+    const pt: TouchObject | null = (e.changedTouches && e.changedTouches.length > 0)
+      ? e.changedTouches[0]
+      : (e.touches && e.touches.length > 0 ? e.touches[0] : null);
+    if (pt === null) {
       return;
     }
     const W: number = Math.max(240, this.chartW);
@@ -905,25 +872,29 @@ export struct ProfileEditorSheet {
     const px1: number = W - 46;
     const py0: number = 32;
     const py1: number = 152;
-    const x: number = e.touches[0].x;
-    const y: number = e.touches[0].y;
+    const x: number = pt.x;
+    const y: number = pt.y;
 
     if (e.type === TouchType.Down) {
-      if (y <= 34 && x >= px0 - 12 && x <= px1 + 12) {
+      // 1. 右侧垂直压力/流速滑标区（与顶部条严格互斥：x >= W - 44）
+      if (x >= W - 44 && y >= py0 - 10 && y <= py1 + 10) {
+        this.dragMode = 'val';
+        this.dragTotT = this.curveTotT;
+        this.curveDragging = true;
+        e.stopPropagation();
+        return;
+      }
+      // 2. 顶部水平时长滑标区（右界严格止于 px1，避免与右上角压力胶囊重叠）
+      if (y <= 32 && x >= px0 - 10 && x <= px1) {
         this.dragMode = 'time';
         this.dragTotT = this.curveTotT;
         this.dragS0 = this.selStepIdx >= 0 && this.selStepIdx < this.curveSegRanges.length
           ? this.curveSegRanges[this.selStepIdx].s0 : 0;
         this.curveDragging = true;
+        e.stopPropagation();
         return;
       }
-      if (x >= px1 - 6 && y >= py0 - 12 && y <= py1 + 12) {
-        this.dragMode = 'val';
-        this.dragTotT = this.curveTotT;
-        this.curveDragging = true;
-        return;
-      }
-      // 点选或直接拖动当前段节点
+      // 3. 当前段高亮拖拽节点
       if (this.selStepIdx >= 0 && this.selStepIdx < this.curveSegRanges.length) {
         const seg: CurveSegRange = this.curveSegRanges[this.selStepIdx];
         const midX: number = px0 + (((seg.s0 + seg.s1) / 2) / this.curveTotT) * (px1 - px0);
@@ -932,9 +903,11 @@ export struct ProfileEditorSheet {
           this.dragMode = 'val';
           this.dragTotT = this.curveTotT;
           this.curveDragging = true;
+          e.stopPropagation();
           return;
         }
       }
+      // 4. 点选画布各段切换阶段
       if (x >= px0 && x <= px1 && y >= py0 && y <= py1) {
         const tClick: number = ((x - px0) / (px1 - px0)) * this.curveTotT;
         for (let i: number = 0; i < this.curveSegRanges.length; i++) {
@@ -947,6 +920,7 @@ export struct ProfileEditorSheet {
         }
       }
     } else if (e.type === TouchType.Move && this.dragMode !== '') {
+      e.stopPropagation();
       if (this.selStepIdx < 0 || this.selStepIdx >= this.steps.length) {
         return;
       }
@@ -966,12 +940,6 @@ export struct ProfileEditorSheet {
         if (newT !== s.target) {
           this.updateCurStep(newT, s.durSec, s.rampSec, s.cond, s.exitVal);
         }
-      }
-    } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-      if (this.dragMode !== '') {
-        this.dragMode = '';
-        this.curveDragging = false;
-        this.drawCurveCanvas(0);
       }
     }
   }
@@ -1250,10 +1218,9 @@ export struct ProfileEditorSheet {
               this.updateCurStep(s.target, s.durSec, s.rampSec, 3, Math.min(9.4, Math.round((s.exitVal + 0.2) * 10) / 10));
             }
           )
-        } else {
-          Text(this.exitConditionDesc(0))
-            .fontSize(11).fontColor(this.t().faint).width('100%').textAlign(TextAlign.Center)
         }
+        Text(this.exitConditionDesc(this.steps[this.selStepIdx].cond))
+          .fontSize(11).fontColor(this.t().faint).width('100%').textAlign(TextAlign.Center)
       }
     }
     .width('100%')
