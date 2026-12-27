@@ -2025,14 +2025,14 @@ export struct BrewTab {
         Column() {
           if (this.isRoomWide()) {
             // 展开态照搬原型：仪表墙 + 右下角「记一杯」按钮，表单以弹层出现
-            Column({ space: 18 }) {
+            Column({ space: 10 }) {
               Row() {
                 Blank()
                 Button('＋ 记一杯')
-                  .height(42).fontSize(14).fontWeight(FontWeight.Medium)
+                  .height(32).fontSize(12.5).fontWeight(FontWeight.Medium)
                   .fontColor(WIDE_ON_GOLD).backgroundColor(WIDE_GOLD)
-                  .borderRadius(21)
-                  .padding({ left: 18, right: 18 })
+                  .borderRadius(16)
+                  .padding({ left: 12, right: 12 })
                   .onClick(() => this.openRoomy())
               }
               .width('100%')
@@ -2068,8 +2068,8 @@ export struct BrewTab {
                 this.capturedCurveCard()
 
                 Button(this.editingId !== '' ? '打开编辑这杯' : '打开「记一杯」核对并保存')
-                  .width('100%').height(46).fontSize(15).fontWeight(FontWeight.Bold)
-                  .fontColor(WIDE_ON_GOLD).backgroundColor(WIDE_GOLD).borderRadius(14)
+                  .width('100%').height(40).fontSize(13.5).fontWeight(FontWeight.Medium)
+                  .fontColor(WIDE_ON_GOLD).backgroundColor(WIDE_GOLD).borderRadius(12)
                   .margin({ top: 4, bottom: 8 })
                   .onClick(() => this.openRoomy())
               }

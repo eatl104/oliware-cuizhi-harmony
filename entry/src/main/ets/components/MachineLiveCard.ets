@@ -1284,21 +1284,6 @@ export struct MachineLiveCard {
         .layoutWeight(1)
         .enabled(this.connected && this.scaleConnected && !this.recording)
         .onClick(() => this.toggleDose())
-      Button(this.recording ? '结束' : '录制')
-        .softBtn(this.recording ? this.t().okbg : this.t().field,
-          this.recording ? this.t().ok : this.t().ink, this.t().line)
-        .height(compact ? 30 : 34)
-        .fontSize(compact ? 11.5 : 12.5)
-        .padding({ left: 4, right: 4 })
-        .layoutWeight(1)
-        .enabled(this.connected)
-        .onClick(() => {
-          if (this.recording) {
-            this.finishRecording();
-          } else {
-            this.startRecording(true);
-          }
-        })
     }
     .width('100%')
   }
