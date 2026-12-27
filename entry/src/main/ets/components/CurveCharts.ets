@@ -101,6 +101,24 @@ export struct ShotFlowSection {
   }
 }
 
+interface CursorInspector {
+  timeText: string;
+  stageTitle: string;
+  stageSub: string;
+  pressureText: string;
+  targetPressureText: string;
+  flowText: string;
+  targetFlowText: string;
+  puckFlowText: string;
+  liquidFlowText: string;
+  stageWaterText: string;
+  totalWaterText: string;
+  weightText: string;
+  resistanceText: string;
+  tempText: string;
+  targetTempText: string;
+}
+
 @Component
 export struct ScreenProfileSection {
   @Prop @Watch('onProfileChanged') profile: ScreenProfile = {
@@ -140,6 +158,7 @@ export struct ScreenProfileSection {
   @State curTempText: string = '—';
   @State curStageText: string = '';
   @State curAdvText: string = '';
+  private cursorInfo: CursorInspector | null = null;
 
   private playTimer: number = -1;
   private lastProfileKey: string = '';
@@ -209,6 +228,7 @@ export struct ScreenProfileSection {
     this.scrubMs = ms;
     const cs: CurveAnalytics = this.curveStats;
     if (ms < 0) {
+      this.cursorInfo = null;
       this.curPressureText = this.profile.pressureMax.toFixed(1);
       this.curFlowText = this.profile.flowMax.toFixed(1);
       this.curWeightText = this.hasWeight() ? this.weightPeak().toFixed(1) : '—';
@@ -250,6 +270,7 @@ export struct ScreenProfileSection {
       adv.push('阻力 —');
     }
     this.curAdvText = adv.join(' · ');
+    this.cursorInfo = this.buildCursorInspector(ms);
   }
 
   private t(): Theme {
@@ -321,6 +342,168 @@ export struct ScreenProfileSection {
       }
     });
     return cnt > 0 ? Math.round(sum / cnt) : 0;
+  }
+
+  private interpTargetPt(pts: TargetCurvePt[], ms: number): number | null {
+    if (pts.length === 0) {
+      return null;
+    }
+    if (ms <= pts[0].ms) {
+      return pts[0].val;
+    }
+    for (let i: number = 1; i < pts.length; i++) {
+      if (ms <= pts[i].ms) {
+        const dt: number = pts[i].ms - pts[i - 1].ms;
+        const frac: number = dt > 0 ? (ms - pts[i - 1].ms) / dt : 0;
+        return pts[i - 1].val + frac * (pts[i].val - pts[i - 1].val);
+      }
+    }
+    return pts[pts.length - 1].val;
+  }
+
+  private buildCursorInspector(ms: number): CursorInspector | null {
+    const samples: ScreenSample[] = this.profile.samples;
+    if (samples.length === 0 || ms < 0) {
+      return null;
+    }
+    let ci: number = 0;
+    let bestDiff: number = Math.abs(samples[0].ms - ms);
+    for (let i: number = 1; i < samples.length; i++) {
+      const d: number = Math.abs(samples[i].ms - ms);
+      if (d < bestDiff) {
+        bestDiff = d;
+        ci = i;
+      }
+    }
+    const s: ScreenSample = samples[ci];
+    const dp: CurveDerivedPoint | null = this.derivedAt(s.ms);
+
+    const mks: PhaseMarker[] = this.targetPlan.markers;
+    let mkIdx: number = -1;
+    for (let k: number = 0; k < mks.length; k++) {
+      if (mks[k].ms <= s.ms) {
+        mkIdx = k;
+      }
+    }
+    const curMk: PhaseMarker | null = mkIdx >= 0 ? mks[mkIdx] : null;
+    const nextMk: PhaseMarker | null = (mkIdx + 1 < mks.length) ? mks[mkIdx + 1] : null;
+    const stageStartMs: number = curMk !== null ? curMk.ms : 0;
+    const stageEndMs: number = nextMk !== null ? nextMk.ms : this.durationMs();
+    const stageName: string = curMk !== null ? curMk.label : (s.state === 1 ? '预浸' : '主萃');
+    const stageTitle: string = `阶段 ${mkIdx >= 0 ? mkIdx + 1 : 1}：${stageName}`;
+    const elapsedStageS: number = Math.max(0, (s.ms - stageStartMs) / 1000);
+    const totalStageS: number = Math.max(0.1, (stageEndMs - stageStartMs) / 1000);
+
+    let totalMl: number = 0;
+    let stageMl: number = 0;
+    let stageTotalMl: number = 0;
+    for (let k: number = 1; k < samples.length; k++) {
+      const dtS: number = Math.max(0, (samples[k].ms - samples[k - 1].ms) / 1000);
+      const dv: number = 0.5 * ((samples[k - 1].flow || 0) + (samples[k].flow || 0)) * dtS;
+      if (k <= ci) {
+        totalMl += dv;
+      }
+      if (samples[k].ms >= stageStartMs && samples[k - 1].ms <= stageEndMs) {
+        stageTotalMl += dv;
+        if (k <= ci) {
+          stageMl += dv;
+        }
+      }
+    }
+
+    const tgtPVal: number | null = (s.targetPressure !== undefined && s.targetPressure > 0)
+      ? s.targetPressure
+      : this.interpTargetPt(this.targetPlan.pressurePoints, s.ms);
+
+    return {
+      timeText: `${(s.ms / 1000).toFixed(2)} s`,
+      stageTitle: stageTitle,
+      stageSub: `本段 ${elapsedStageS.toFixed(1)}s / ${totalStageS.toFixed(1)}s`,
+      pressureText: `${s.pressure.toFixed(1)} bar`,
+      targetPressureText: tgtPVal !== null && tgtPVal > 0 ? `${tgtPVal.toFixed(1)} bar` : '',
+      flowText: `${s.flow.toFixed(1)} ml/s`,
+      targetFlowText: s.targetFlow !== undefined && s.targetFlow > 0 ? `${s.targetFlow.toFixed(1)} ml/s` : '',
+      puckFlowText: dp !== null && dp.puckFlow > 0.05 ? `${dp.puckFlow.toFixed(1)} ml/s` : '',
+      liquidFlowText: dp !== null && dp.liquidFlow >= 0 ? `${dp.liquidFlow.toFixed(2)} g/s` : '',
+      stageWaterText: `${stageMl.toFixed(1)} → ${stageTotalMl.toFixed(1)} ml`,
+      totalWaterText: `${totalMl.toFixed(1)} ml`,
+      weightText: s.weight !== undefined ? `${s.weight.toFixed(1)} g` : '',
+      resistanceText: dp !== null && dp.resistance >= 0 ? dp.resistance.toFixed(2) : '',
+      tempText: s.groupTemp !== undefined && s.groupTemp >= 50 ? `${s.groupTemp.toFixed(1)} °C` : '',
+      targetTempText: this.targetPlan.targetTemp >= 50 ? `${this.targetPlan.targetTemp.toFixed(1)} °C` : ''
+    };
+  }
+
+  @Builder
+  tipRow(dotCol: string, label: string, val: string, compact: boolean) {
+    Row({ space: 4 }) {
+      Row().width(5).height(5).borderRadius(2.5).backgroundColor(dotCol)
+      Text(label).fontSize(compact ? 9 : 10).fontColor(this.t().muted).maxLines(1)
+      Blank()
+      Text(val).fontSize(compact ? 9 : 10).fontWeight(FontWeight.Bold).fontColor(this.t().ink).maxLines(1)
+    }
+    .width('100%')
+  }
+
+  @Builder
+  cursorTooltipCard(w: number, h: number) {
+    if (this.cursorInfo !== null) {
+      Column({ space: h >= 220 ? 3 : 2 }) {
+        Text(this.cursorInfo.timeText)
+          .fontSize(h >= 220 ? 12 : 10.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+        Text(this.cursorInfo.stageTitle)
+          .fontSize(h >= 220 ? 10.5 : 9.5).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.cursorInfo.stageSub)
+          .fontSize(h >= 220 ? 9.5 : 8.5).fontWeight(FontWeight.Medium).fontColor('#B91C1C')
+          .width('100%').padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .backgroundColor(this.t().soft).borderRadius(4)
+
+        this.tipRow('#B6873C', '压力', this.cursorInfo.pressureText, h < 220)
+        if (h >= 220 && this.cursorInfo.targetPressureText !== '') {
+          this.tipRow('#B6873C', '目标压力', this.cursorInfo.targetPressureText, false)
+        }
+        this.tipRow('#2684AB', '泵流量', this.cursorInfo.flowText, h < 220)
+        if (h >= 220 && this.cursorInfo.targetFlowText !== '') {
+          this.tipRow('#2684AB', '目标泵流', this.cursorInfo.targetFlowText, false)
+        }
+        if (this.cursorInfo.puckFlowText !== '') {
+          this.tipRow('#0E9AA7', '粉饼流量', this.cursorInfo.puckFlowText, h < 220)
+        }
+        if (h >= 220 && this.cursorInfo.liquidFlowText !== '') {
+          this.tipRow('#0E9AA7', '液流', this.cursorInfo.liquidFlowText, false)
+        }
+        this.tipRow('#2684AB', '阶段水量', this.cursorInfo.stageWaterText, h < 220)
+        this.tipRow('#2684AB', '总泵水量', this.cursorInfo.totalWaterText, h < 220)
+        if (h >= 220 && this.cursorInfo.weightText !== '') {
+          this.tipRow('#2D7F62', '液重', this.cursorInfo.weightText, false)
+        }
+        if (h >= 220 && this.cursorInfo.resistanceText !== '') {
+          this.tipRow('#9B59B6', '阻力 R', this.cursorInfo.resistanceText, false)
+        }
+        if (this.cursorInfo.tempText !== '') {
+          this.tipRow('#D4882A', '温度', this.cursorInfo.tempText, h < 220)
+        }
+        if (h >= 220 && this.cursorInfo.targetTempText !== '') {
+          this.tipRow('#D4882A', '目标温度', this.cursorInfo.targetTempText, false)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width(h >= 220 ? 176 : 156)
+      .padding(h >= 220 ? 8 : 6)
+      .backgroundColor(this.t().card)
+      .opacity(0.96)
+      .border({ width: 1, color: this.t().line })
+      .borderRadius(10)
+      .shadow({ radius: 12, color: '#26000000', offsetY: 4 })
+      .hitTestBehavior(HitTestMode.None)
+      .position({
+        x: this.cursorX(w) > w * 0.52
+          ? Math.max(6, this.cursorX(w) - (h >= 220 ? 176 : 156) - 8)
+          : Math.min(w - (h >= 220 ? 176 : 156) - 6, this.cursorX(w) + 8),
+        y: 6
+      })
+    }
   }
 
   private sampleAt(ms: number): ScreenSample | null {
@@ -814,6 +997,8 @@ export struct ScreenProfileSection {
             .border({ width: 1.2, color: '#FFFFFF' })
             .position({ x: this.cursorX(w) - 3, y: this.cursorY(h, 'weight') - 3 })
         }
+
+        this.cursorTooltipCard(w, h)
       }
     }
     .width(w)
