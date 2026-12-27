@@ -1649,7 +1649,8 @@ export struct MachineLiveCard {
     .border({ width: 1, color: this.t().line })
     .margin({ bottom: 10 })
     .bindSheet($$this.profileEditOpen, this.profileEditorSheetBuilder(), {
-      height: SheetSize.LARGE,
+      width: this.isWide ? 640 : '100%',
+      height: this.isWide ? '92%' : SheetSize.LARGE,
       detents: [SheetSize.LARGE, SheetSize.MEDIUM],
       dragBar: true,
       showClose: false,
