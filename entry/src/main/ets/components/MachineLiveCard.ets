@@ -666,6 +666,13 @@ export struct MachineLiveCard {
         this.finishRecording();
       }
     }
+    if (f.state === 3) {
+      if (f.lastShotWeight !== undefined && f.lastShotWeight > 0) {
+        this.heldYield = f.lastShotWeight;
+      } else if (this.heldYield < 0 && f.scaleConnected) {
+        this.heldYield = Math.max(0, Math.round(f.weight * 10) / 10);
+      }
+    }
     this.prevState = f.state;
 
     if (this.recording) {

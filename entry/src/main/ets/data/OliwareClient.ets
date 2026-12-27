@@ -58,6 +58,8 @@ export interface OliwareFrame {
   steamLevel: number;
   /** 周末自动启蒸汽策略是否启用 */
   steamWeekendAuto: boolean;
+  /** 萃取结束态(state=3)时由固件上报的最终锁存液重 g */
+  lastShotWeight?: number;
 }
 
 interface RawOliwarePayload {
@@ -84,6 +86,7 @@ interface RawOliwarePayload {
   se?: number;
   sl?: number;
   sw?: number;
+  lw?: number;
 }
 
 export function normalizeOliwareHttpBase(hostInput: string): string {
@@ -995,6 +998,8 @@ export function parseOliwareFrame(raw: string): OliwareFrame | null {
     const se: boolean = obj.se === 1;
     const sl: number = typeof obj.sl === 'number' && isFinite(obj.sl) ? Math.max(0, Math.min(7, Math.round(obj.sl))) : 0;
     const sw: boolean = obj.sw === 1;
+    const lw: number | undefined = typeof obj.lw === 'number' && isFinite(obj.lw) && obj.lw > 0
+      ? Math.round(obj.lw * 10) / 10 : undefined;
     return {
       state: s,
       boilerTemp: b,
@@ -1017,7 +1022,8 @@ export function parseOliwareFrame(raw: string): OliwareFrame | null {
       totalSteps: ts,
       steamEnabled: se,
       steamLevel: sl,
-      steamWeekendAuto: sw
+      steamWeekendAuto: sw,
+      lastShotWeight: lw
     };
   } catch (e) {
     return null;
