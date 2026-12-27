@@ -1264,13 +1264,15 @@ export struct MachineLiveCard {
         .softBtn(this.t().soft, this.t().brand, this.t().line)
         .height(compact ? 30 : 34)
         .fontSize(compact ? 11.5 : 12.5)
+        .padding({ left: 4, right: 4 })
         .layoutWeight(1)
         .onClick(() => this.toggleConnect())
       Button(this.tarePending ? '去皮中' : '去皮')
         .softBtn(this.t().field, this.t().ink, this.t().line)
         .height(compact ? 30 : 34)
         .fontSize(compact ? 11.5 : 12.5)
-        .width(compact ? 54 : 64)
+        .padding({ left: 4, right: 4 })
+        .layoutWeight(1)
         .enabled((this.connected || this.heldYield >= 0) && !this.tarePending)
         .onClick(() => this.handleTare())
       Button(this.doseArmed ? '称豆中' : '称豆')
@@ -1278,6 +1280,7 @@ export struct MachineLiveCard {
           this.doseArmed ? this.t().ok : this.t().ink, this.t().line)
         .height(compact ? 30 : 34)
         .fontSize(compact ? 11.5 : 12.5)
+        .padding({ left: 4, right: 4 })
         .layoutWeight(1)
         .enabled(this.connected && this.scaleConnected && !this.recording)
         .onClick(() => this.toggleDose())
@@ -1286,6 +1289,7 @@ export struct MachineLiveCard {
           this.recording ? this.t().ok : this.t().ink, this.t().line)
         .height(compact ? 30 : 34)
         .fontSize(compact ? 11.5 : 12.5)
+        .padding({ left: 4, right: 4 })
         .layoutWeight(1)
         .enabled(this.connected)
         .onClick(() => {
@@ -1474,52 +1478,17 @@ export struct MachineLiveCard {
           .alignItems(HorizontalAlign.Center)
 
           Column({ space: 8 }) {
-            Row() {
+            Row({ space: 8 }) {
               Column({ space: 2 }) {
                 Text('当前方案').fontSize(11).fontColor(this.t().muted)
                 Text(this.profileName !== ''
                   ? dispProfileName(this.profileName, this.profileAliases)
                   : (this.connected ? '待机就绪' : '咖啡机未连接'))
-                  .fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               .alignItems(HorizontalAlign.Start).layoutWeight(1)
 
-              if (this.connected) {
-                Row({ space: 6 }) {
-                  Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
-                    .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
-                      this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
-                    .height(30).fontSize(11.5)
-                    .enabled(this.machineState === 0 && !this.steamBusy)
-                    .onClick(() => this.handleToggleSteam())
-                  if (this.profiles.length > 0) {
-                    Button('在线调参')
-                      .softBtn(this.t().soft, this.t().brand, this.t().line)
-                      .height(30).fontSize(11.5)
-                      .enabled(this.machineState === 0)
-                      .onClick(() => this.toggleProfileEdit())
-                  }
-                  if (this.profiles.length > 1) {
-                    Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
-                      return { value: dispProfileName(p.name, this.profileAliases) };
-                    }))
-                      .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
-                        (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
-                      .value('切换方案')
-                      .enabled(this.machineState === 0 && !this.switchingProfile)
-                      .height(30).font({ size: 11.5 }).fontColor(this.t().brand)
-                      .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
-                  }
-                }
-              }
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Bottom)
-
-            Row() {
-              Text('萃取曲线').fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().muted)
-              Blank()
               Row({ space: 5 }) {
                 Row()
                   .width(7).height(7).borderRadius(3.5)
@@ -1530,6 +1499,37 @@ export struct MachineLiveCard {
               }
             }
             .width('100%')
+            .alignItems(VerticalAlign.Bottom)
+
+            if (this.connected) {
+              Row({ space: 6 }) {
+                Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
+                  .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
+                    this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
+                  .height(30).fontSize(11.5).padding({ left: 10, right: 10 })
+                  .enabled(this.machineState === 0 && !this.steamBusy)
+                  .onClick(() => this.handleToggleSteam())
+                if (this.profiles.length > 0) {
+                  Button('在线调参')
+                    .softBtn(this.t().soft, this.t().brand, this.t().line)
+                    .height(30).fontSize(11.5).padding({ left: 10, right: 10 })
+                    .enabled(this.machineState === 0)
+                    .onClick(() => this.toggleProfileEdit())
+                }
+                if (this.profiles.length > 1) {
+                  Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
+                    return { value: dispProfileName(p.name, this.profileAliases) };
+                  }))
+                    .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
+                      (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
+                    .value('切换方案')
+                    .enabled(this.machineState === 0 && !this.switchingProfile)
+                    .height(30).font({ size: 11.5 }).fontColor(this.t().brand)
+                    .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
+                }
+              }
+              .width('100%')
+            }
 
             this.liveCurveBlock(168)
           }
@@ -1667,6 +1667,7 @@ export struct MachineLiveCard {
       height: SheetSize.LARGE,
       detents: [SheetSize.LARGE, SheetSize.MEDIUM],
       dragBar: true,
+      showClose: false,
       backgroundColor: this.t().bg
     })
   }

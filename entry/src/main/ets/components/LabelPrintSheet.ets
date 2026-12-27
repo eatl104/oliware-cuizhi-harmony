@@ -29,6 +29,7 @@ export struct LabelPrintSheet {
   @State tapeWidthMm: number = 12;
   @State copies: number = 1;
   @State autoCut: boolean = true;
+  @State showAllBt: boolean = false;
   @State devices: PairedBtDevice[] = [];
   @State selMac: string = '';
   @State printing: boolean = false;
@@ -97,6 +98,19 @@ export struct LabelPrintSheet {
       parts.push(dispProfileName(b.defaultProfile, this.profileAliases));
     }
     return parts.join(' · ');
+  }
+
+  private visibleDevices(): PairedBtDevice[] {
+    const brothers: PairedBtDevice[] = this.devices.filter((d: PairedBtDevice): boolean => d.isBrother);
+    if (brothers.length > 0 && !this.showAllBt) {
+      return brothers;
+    }
+    return this.devices;
+  }
+
+  private hiddenBtCount(): number {
+    const brothers: PairedBtDevice[] = this.devices.filter((d: PairedBtDevice): boolean => d.isBrother);
+    return brothers.length > 0 ? Math.max(0, this.devices.length - brothers.length) : 0;
   }
 
   private async refreshDevices(requestPerm: boolean = true): Promise<void> {
@@ -355,7 +369,7 @@ export struct LabelPrintSheet {
 
             if (this.devices.length > 0) {
               Column({ space: 6 }) {
-                ForEach(this.devices, (dev: PairedBtDevice) => {
+                ForEach(this.visibleDevices(), (dev: PairedBtDevice) => {
                   Row({ space: 8 }) {
                     Text(dev.isBrother ? '🖨' : '•').fontSize(13)
                     Column({ space: 1 }) {
@@ -372,7 +386,14 @@ export struct LabelPrintSheet {
                   .border({ width: 1, color: this.selMac === dev.mac ? this.t().brand : this.t().line })
                   .borderRadius(10)
                   .onClick(() => { this.selMac = dev.mac; })
-                }, (dev: PairedBtDevice) => dev.mac)
+                }, (dev: PairedBtDevice) => `${dev.mac}_${this.selMac === dev.mac}`)
+
+                if (this.hiddenBtCount() > 0) {
+                  Text(this.showAllBt ? '收起其他蓝牙设备' : `显示其他已配对设备 (${this.hiddenBtCount()})`)
+                    .fontSize(11).fontColor(this.t().muted)
+                    .padding({ top: 2, bottom: 2 })
+                    .onClick(() => { this.showAllBt = !this.showAllBt; })
+                }
               }.width('100%')
             }
 

@@ -768,6 +768,7 @@ export struct BeanDeck {
       height: SheetSize.LARGE,
       detents: [SheetSize.LARGE, SheetSize.MEDIUM],
       dragBar: true,
+      showClose: false,
       backgroundColor: this.t().bg
     })
   }
