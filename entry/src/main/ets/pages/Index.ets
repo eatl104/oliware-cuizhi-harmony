@@ -1494,6 +1494,8 @@ struct Index {
           themeName: this.themeName,
           isWide: this.isWide(),
           beans: this.doc.beans,
+          shots: this.doc.shots,
+          profileAliases: this.doc.profileAliases || {},
           shotsCount: this.doc.shots.length,
           avgStarText: this.analytics.avgStarText,
           totalStatsText: this.analytics.totalStatsText,
