@@ -606,6 +606,10 @@ export struct MachineLiveCard {
     return s === 1 || s === 2;
   }
 
+  private showPaddle(): boolean {
+    return this.connected && (this.isBrewState(this.machineState) || this.paddle >= 5);
+  }
+
   private handleFrame(f: OliwareFrame): void {
     // 去皮连续 2 帧归零回读校验（|w| <= 0.2 g），仅在 HTTP 请求确认发出后开始计数
     if (this.tareAwaitingConfirm) {
@@ -758,7 +762,7 @@ export struct MachineLiveCard {
     if (this.steamTemp !== f.steamTemp) {
       this.steamTemp = f.steamTemp;
     }
-    const padRound: number = Math.round(f.paddle);
+    const padRound: number = Math.max(0, Math.min(100, Math.round(f.paddle)));
     if (this.paddle !== padRound) {
       this.paddle = padRound;
     }
@@ -1160,8 +1164,8 @@ export struct MachineLiveCard {
             .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         }.layoutWeight(1).padding(8).backgroundColor(this.t().card).borderRadius(8)
         Column() {
-          Text(this.paddle > 0 ? '拨杆 %' : '计时 s').fontSize(10.5).fontColor(this.t().muted)
-          Text(this.paddle > 0 ? `${this.paddle}%` : `${(this.elapsedMs / 1000).toFixed(1)}`)
+          Text(this.paddle >= 5 ? '拨杆 %' : '计时 s').fontSize(10.5).fontColor(this.t().muted)
+          Text(this.paddle >= 5 ? `${this.paddle}%` : `${(this.elapsedMs / 1000).toFixed(1)}`)
             .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         }.layoutWeight(1).padding(8).backgroundColor(this.t().card).borderRadius(8)
       }
@@ -1458,7 +1462,7 @@ export struct MachineLiveCard {
                 .fontSize(10.5).fontColor(this.t().muted)
               Text(`蒸汽 ${this.connected && this.steamTemp > 0 ? `${this.steamTemp}°C` : '--'}`)
                 .fontSize(10.5).fontColor(this.t().muted)
-              if (this.connected && (this.paddle > 0 || this.active)) {
+              if (this.showPaddle()) {
                 Text(`拨杆 ${this.paddle}%`).fontSize(10.5).fontColor(this.t().brand)
               }
             }
@@ -1595,7 +1599,7 @@ export struct MachineLiveCard {
             Text(` / 设 ${this.brewTarget}°C`).tinyText(this.t().faint)
           }
           Text(` · 蒸汽 ${this.connected && this.steamTemp > 0 ? `${this.steamTemp}°C` : '--'}`).tinyText(this.t().muted)
-          if (this.connected && (this.paddle > 0 || this.active)) {
+          if (this.showPaddle()) {
             Text(` · 拨杆 ${this.paddle}%`).tinyText(this.t().brand)
           }
           Blank()
