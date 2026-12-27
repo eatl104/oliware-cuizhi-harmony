@@ -1195,14 +1195,18 @@ struct Index {
   @Builder
   header() {
     Row() {
-      Row({ space: 10 }) {
-        Text('萃志').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.t().ink).letterSpacing(0.8)
-        Row().width(1).height(14).backgroundColor(this.t().line)
-        Row({ space: 5 }) {
-          Text('ESPRESSO LOG').fontSize(10).fontColor(this.t().muted).letterSpacing(1.2)
-          Text(`v${this.appVersionName}`).fontSize(9.5).fontColor(this.t().faint)
+      Row({ space: this.isWide() ? 10 : 6 }) {
+        Text('萃志').fontSize(this.isWide() ? 20 : 18).fontWeight(FontWeight.Bold).fontColor(this.t().ink).letterSpacing(0.8)
+        if (this.isWide()) {
+          Row().width(1).height(14).backgroundColor(this.t().line)
+          Row({ space: 5 }) {
+            Text('ESPRESSO LOG').fontSize(10).fontColor(this.t().muted).letterSpacing(1.2)
+            Text(`v${this.appVersionName}`).fontSize(9.5).fontColor(this.t().faint)
+          }
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Text(`v${this.appVersionName}`).fontSize(10).fontColor(this.t().faint)
         }
-        .alignItems(VerticalAlign.Center)
       }
       .alignItems(VerticalAlign.Center)
       Blank()

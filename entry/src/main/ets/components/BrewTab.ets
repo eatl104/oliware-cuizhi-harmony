@@ -21,18 +21,6 @@ import {
 import { AgeProgressBar, ScreenProfileSection } from './CurveCharts';
 import { MachineLiveCard } from './MachineLiveCard';
 
-/** 展开态「记一杯」照搬原型：暖黑卡片 + 香槟金强调。 */
-const WIDE_CARD_BG: string = '#191918';
-const WIDE_LINE: string = '#2C2B29';
-const WIDE_INK: string = '#F0EDE6';
-const WIDE_MUTED: string = '#999995';
-const WIDE_FAINT: string = '#6D6C68';
-const WIDE_FIELD: string = '#22211E';
-const WIDE_GOLD: string = '#DBBB7D';
-const WIDE_ON_GOLD: string = '#171309';
-const WIDE_OK: string = '#8AD6BB';
-const WIDE_OK_BG: string = '#1E3029';
-
 @Extend(Column)
 function cardBox(bg: string, line: string) {
   .width('100%')
@@ -1760,11 +1748,11 @@ export struct BrewTab {
       .margin({ bottom: 10 })
   }
 
-  /** 展开态表单行：左侧标签、右侧数值，底部细线（参考原型 form label/input 行）。 */
+  /** 展开态表单行：左侧标签、右侧数值，底部细线（跟随当前主题）。 */
   @Builder
   fieldRow(key: string, label: string, value: string, unit: string, onChange: (v: string) => void) {
     Row() {
-      Text(label).fontSize(14).fontColor(WIDE_MUTED)
+      Text(label).fontSize(14).fontColor(this.t().muted)
       Blank()
       TextInput({ text: value })
         .type(InputType.NUMBER_DECIMAL)
@@ -1775,7 +1763,7 @@ export struct BrewTab {
         .width(this.valueTextWidth(value))
         .fontSize(this.roomCompact() ? 16 : 17)
         .fontWeight(FontWeight.Medium)
-        .fontColor(WIDE_INK)
+        .fontColor(this.t().ink)
         .onFocus(() => { this.focusedField = key; })
         .onBlur(() => {
           if (this.focusedField === key) {
@@ -1784,59 +1772,59 @@ export struct BrewTab {
         })
         .onChange((v: string) => onChange(v))
       if (unit !== '') {
-        Text(unit).fontSize(12).fontColor(WIDE_FAINT).margin({ left: 5 })
+        Text(unit).fontSize(12).fontColor(this.t().faint).margin({ left: 5 })
       }
     }
     .width('100%')
     .height(50)
-    .border({ width: { bottom: 1 }, color: this.focusedField === key ? WIDE_GOLD : WIDE_LINE })
+    .border({ width: { bottom: 1 }, color: this.focusedField === key ? this.t().brand : this.t().line })
   }
 
   @Builder
   darkChip(label: string, on: boolean, cb: () => void) {
     Text(label)
       .fontSize(12.5)
-      .fontColor(on ? WIDE_ON_GOLD : WIDE_INK)
-      .backgroundColor(on ? WIDE_GOLD : WIDE_FIELD)
+      .fontColor(on ? this.t().onBrand : this.t().ink)
+      .backgroundColor(on ? this.t().brand : this.t().field)
       .padding({ left: 12, right: 12, top: 6, bottom: 6 })
       .borderRadius(14)
       .margin({ right: 6, bottom: 6 })
       .onClick(() => cb())
   }
 
-  /** 展开态的「记一杯」主卡：参考原型的居中表单卡（拖动条 + 标题 + 行式字段 + 金色主按钮）。 */
+  /** 展开态的「记一杯」主卡（跟随当前浅色/深色主题）。 */
   @Builder
   wideBrewSheet() {
     Column() {
       Row() {
         Row()
           .width(50).height(5).borderRadius(3)
-          .backgroundColor(WIDE_FAINT).opacity(0.7)
+          .backgroundColor(this.t().faint).opacity(0.6)
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)
-      .margin({ bottom: 16 })
+      .margin({ bottom: 14 })
 
       Row() {
         Column({ space: 3 }) {
           Text(this.editingId !== '' ? '保存这杯的修改' : '记一杯')
-            .fontSize(26).fontWeight(FontWeight.Bold).fontColor(WIDE_INK)
+            .fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
           Text(`${this.currentBeanName || '未选豆'} · ${this.currentBeanRoast} · ${dispProfileName(this.fCurve !== '' ? this.fCurve : this.fMode, this.profileAliases)}`)
-            .fontSize(12).fontColor(WIDE_MUTED)
+            .fontSize(12).fontColor(this.t().muted)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start).layoutWeight(1)
 
         if (this.syncedFromMachine) {
           Text('已同步机内方案')
-            .fontSize(11).fontColor(WIDE_OK)
+            .fontSize(11).fontColor(this.t().ok)
             .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-            .backgroundColor(WIDE_OK_BG).borderRadius(10)
-            .border({ width: 1, color: '#33584A' })
+            .backgroundColor(this.t().okbg).borderRadius(10)
+            .border({ width: 1, color: this.t().okline })
         }
 
         Text('✕')
-          .fontSize(16).fontColor(WIDE_MUTED)
+          .fontSize(16).fontColor(this.t().muted)
           .padding({ left: 8, right: 2, top: 4, bottom: 4 })
           .margin({ left: 8 })
           .onClick(() => this.closeRoomy())
@@ -1844,25 +1832,25 @@ export struct BrewTab {
       .width('100%')
 
       Row() {
-        Text('本杯咖啡豆').fontSize(14).fontColor(WIDE_MUTED)
+        Text('本杯咖啡豆').fontSize(14).fontColor(this.t().muted)
         Blank()
         Text(this.currentBeanName || '未选豆')
-          .fontSize(15).fontWeight(FontWeight.Medium).fontColor(WIDE_INK)
+          .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1).textAlign(TextAlign.End)
         Text('更换')
-          .fontSize(12).fontColor(WIDE_GOLD).margin({ left: 10 })
+          .fontSize(12).fontColor(this.t().brand).margin({ left: 10 })
           .onClick(() => this.onOpenBeanPicker())
       }
       .width('100%').height(44).margin({ top: 8 })
-      .border({ width: { bottom: 1 }, color: WIDE_LINE })
+      .border({ width: { bottom: 1 }, color: this.t().line })
 
       Row({ space: 18 }) {
         Text('↺ 回到本豆基线')
-          .fontSize(12.5).fontColor(WIDE_GOLD)
+          .fontSize(12.5).fontColor(this.t().brand)
           .onClick(() => this.resetToBaseline())
         Text('↶ 带入同豆上一杯')
-          .fontSize(12.5).fontColor(WIDE_GOLD)
+          .fontSize(12.5).fontColor(this.t().brand)
           .onClick(() => {
             this.syncedFromMachine = false;
             this.fillFromLast();
@@ -1870,7 +1858,7 @@ export struct BrewTab {
         Blank()
       }
       .width('100%').height(32).margin({ top: 2 })
-      .border({ width: { bottom: 1 }, color: WIDE_LINE })
+      .border({ width: { bottom: 1 }, color: this.t().line })
 
       this.fieldRow('dose', '粉量', this.fDose, 'g', (v: string) => { this.fDose = v; })
       this.fieldRow('grind', '研磨度', this.fGrind, '', (v: string) => { this.fGrind = v; })
@@ -1879,7 +1867,7 @@ export struct BrewTab {
       this.fieldRow('time', '时间（首滴→末滴）', this.fTime, 's', (v: string) => { this.fTime = v; })
 
       Row() {
-        Text('模式').fontSize(14).fontColor(WIDE_MUTED)
+        Text('模式').fontSize(14).fontColor(this.t().muted)
         Blank()
         Select(this.modes.map((m: string): SelectOption => { return { value: m }; }))
           .selected(Math.max(0, this.modes.indexOf(this.fMode)))
@@ -1887,7 +1875,7 @@ export struct BrewTab {
           .height(44).width(this.roomCompact() ? 140 : 170)
           .backgroundColor(Color.Transparent)
           .font({ size: 15 })
-          .fontColor(WIDE_INK)
+          .fontColor(this.t().ink)
           .onSelect((i: number) => {
             const m: string = this.modes[i];
             this.fMode = m;
@@ -1902,10 +1890,10 @@ export struct BrewTab {
           })
       }
       .width('100%').height(50)
-      .border({ width: { bottom: 1 }, color: WIDE_LINE })
+      .border({ width: { bottom: 1 }, color: this.t().line })
 
       Row() {
-        Text('预浸').fontSize(14).fontColor(WIDE_MUTED)
+        Text('预浸').fontSize(14).fontColor(this.t().muted)
         Blank()
         this.darkChip('无', this.fPreMode === '无', () => { this.fPreMode = '无'; })
         this.darkChip('时间', this.fPreMode === '时间', () => {
@@ -1926,7 +1914,7 @@ export struct BrewTab {
         })
       }
       .width('100%').height(52)
-      .border({ width: { bottom: 1 }, color: WIDE_LINE })
+      .border({ width: { bottom: 1 }, color: this.t().line })
 
       if (this.fPreMode !== '无') {
         this.fieldRow('pre', this.fPreMode === '流量' ? '预浸水量' : '预浸时间',
@@ -1944,7 +1932,7 @@ export struct BrewTab {
       Text(this.syncedFromMachine
         ? '本次已按机内方案自动回填，可直接保存。'
         : '连机萃取后自动回填水温、液重、时长与方案；也可手动覆写。')
-        .fontSize(11.5).fontColor(WIDE_FAINT).margin({ top: 10, bottom: 10 })
+        .fontSize(11.5).fontColor(this.t().faint).margin({ top: 10, bottom: 10 })
     }
     .width('100%')
     .padding({ left: this.roomCompact() ? 20 : 28, right: this.roomCompact() ? 20 : 28, top: 18, bottom: 16 })
@@ -1955,14 +1943,14 @@ export struct BrewTab {
   wideSaveFooter() {
     Column() {
       Button(this.editingId !== '' ? '保存这杯的修改' : '保存这一杯')
-        .width('100%').height(54).fontSize(17).fontWeight(FontWeight.Bold)
-        .fontColor(WIDE_ON_GOLD).backgroundColor(WIDE_GOLD).borderRadius(15)
+        .width('100%').height(46).fontSize(15).fontWeight(FontWeight.Bold)
+        .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(14)
         .onClick(() => this.handleSave(false))
 
       if (this.justSaved) {
         Text('↻ 再记一杯')
           .width('100%').height(34).textAlign(TextAlign.Center)
-          .fontSize(13).fontColor(WIDE_OK)
+          .fontSize(13).fontColor(this.t().ok)
           .onClick(() => {
             this.loadCurrentBeanBaseline();
             this.onToast('已回到本豆基线，想复刻上一杯请点「带入同豆上一杯」');
@@ -1970,14 +1958,14 @@ export struct BrewTab {
       } else {
         Text('取消')
           .width('100%').height(34).textAlign(TextAlign.Center)
-          .fontSize(13).fontColor(WIDE_MUTED)
+          .fontSize(13).fontColor(this.t().muted)
           .onClick(() => this.closeRoomy())
       }
     }
     .width('100%')
     .padding({ left: this.roomCompact() ? 20 : 28, right: this.roomCompact() ? 20 : 28, top: 8, bottom: 10 })
-    .backgroundColor(WIDE_CARD_BG)
-    .border({ width: { top: 1 }, color: WIDE_LINE })
+    .backgroundColor(this.t().card)
+    .border({ width: { top: 1 }, color: this.t().line })
   }
 
   @Builder
@@ -2024,20 +2012,8 @@ export struct BrewTab {
       Scroll() {
         Column() {
           if (this.isRoomWide()) {
-            // 展开态照搬原型：仪表墙 + 右下角「记一杯」按钮，表单以弹层出现
+            // 展开态：咖啡机仪表盘置顶，萃取自动记录；如需手动微调可点底部入口
             Column({ space: 10 }) {
-              Row() {
-                Blank()
-                Button('＋ 记一杯')
-                  .height(32).fontSize(12.5).fontWeight(FontWeight.Medium)
-                  .fontColor(WIDE_ON_GOLD).backgroundColor(WIDE_GOLD)
-                  .borderRadius(16)
-                  .padding({ left: 12, right: 12 })
-                  .onClick(() => this.openRoomy())
-              }
-              .width('100%')
-              .opacity(this.enterAlpha(0))
-
               Column() {
                 this.machineLiveSection()
               }
@@ -2067,9 +2043,10 @@ export struct BrewTab {
 
                 this.capturedCurveCard()
 
-                Button(this.editingId !== '' ? '打开编辑这杯' : '打开「记一杯」核对并保存')
-                  .width('100%').height(40).fontSize(13.5).fontWeight(FontWeight.Medium)
-                  .fontColor(WIDE_ON_GOLD).backgroundColor(WIDE_GOLD).borderRadius(12)
+                Button(this.editingId !== '' ? '打开编辑这杯' : '手动微调 / 补记一杯')
+                  .width('100%').height(38).fontSize(13).fontWeight(FontWeight.Medium)
+                  .fontColor(this.t().brand).backgroundColor(this.t().soft)
+                  .border({ width: 1, color: this.t().line }).borderRadius(12)
                   .margin({ top: 4, bottom: 8 })
                   .onClick(() => this.openRoomy())
               }
@@ -2149,10 +2126,10 @@ export struct BrewTab {
         .width('100%')
         .height('90%')
         .constraintSize({ maxWidth: 560 })
-        .backgroundColor(WIDE_CARD_BG)
-        .borderRadius(26)
-        .border({ width: 1, color: WIDE_LINE })
-        .shadow({ radius: 30, color: '#66000000', offsetY: 16 })
+        .backgroundColor(this.t().card)
+        .borderRadius(24)
+        .border({ width: 1, color: this.t().line })
+        .shadow({ radius: 28, color: '#33000000', offsetY: 12 })
         .clip(true)
         .scale({ x: 0.92 + 0.08 * this.cardP, y: 0.92 + 0.08 * this.cardP })
         .translate({ y: 48 * (1 - this.cardP) })

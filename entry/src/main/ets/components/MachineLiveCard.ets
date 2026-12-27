@@ -1631,12 +1631,12 @@ export struct MachineLiveCard {
         }
 
         Column() {
-          this.liveCurveBlock(124)
+          this.actionButtonsRow(true)
         }
-        .width('100%').margin({ top: 8 })
+        .width('100%').margin({ top: 6 })
 
         Column() {
-          this.actionButtonsRow(false)
+          this.liveCurveBlock(124)
         }
         .width('100%').margin({ top: 8 })
       }
