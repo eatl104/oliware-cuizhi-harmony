@@ -28,6 +28,7 @@ export interface BeanLabelOptions {
   line2: string;
   tapeWidthMm: number; // 12 | 9 | 6
   copies: number;      // 1..10
+  autoCut?: boolean;   // true=自动裁切并送纸，false=关闭自动裁切（省带连打/手动裁切）
 }
 
 export function hasBluetoothPermission(): boolean {
@@ -156,6 +157,7 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
   const tapeMm: number = (opts.tapeWidthMm === 6 || opts.tapeWidthMm === 9) ? opts.tapeWidthMm : 12;
   const activeH: number = tapeMm === 6 ? 32 : (tapeMm === 9 ? 48 : PRINTHEAD_DOTS);
   const copies: number = Math.max(1, Math.min(10, Math.round(opts.copies)));
+  const autoCut: boolean = opts.autoCut !== false;
 
   // 估算标签宽度（180 DPI ≈ 7.09 px/mm），预留最小边距以省带
   const font1Px: number = tapeMm === 6 ? 18 : (tapeMm === 9 ? 22 : (line2 !== '' ? 28 : 38));
@@ -267,9 +269,9 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
       0x00
     ]);
     push(info);
-    // 3) Auto Cut + No Chain + Margin 14 dots (~2mm) + PackBits Compression
-    push(new Uint8Array([0x1b, 0x69, 0x4d, 0x40]));
-    push(new Uint8Array([0x1b, 0x69, 0x4b, 0x08]));
+    // 3) Auto Cut (0x40=开, 0x00=关) + Chain Mode (0x08=不连打送纸, 0x00=省带连打) + Margin 14 dots (~2mm) + PackBits
+    push(new Uint8Array([0x1b, 0x69, 0x4d, autoCut ? 0x40 : 0x00]));
+    push(new Uint8Array([0x1b, 0x69, 0x4b, autoCut ? 0x08 : 0x00]));
     push(new Uint8Array([0x1b, 0x69, 0x64, 0x0e, 0x00]));
     push(new Uint8Array([0x4d, 0x02]));
 
@@ -277,8 +279,8 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
     for (let i: number = 0; i < rasterChunks.length; i++) {
       push(rasterChunks[i]);
     }
-    // 5) 多份之间用 0x0C (Print without final feed)，最后一张用 0x1A (Print & cut)
-    push(new Uint8Array([isLast ? 0x1a : 0x0c]));
+    // 5) 开启自动裁切时最后一张用 0x1A (Print & feed/cut)，关闭时用 0x0C (省带不额外送纸)
+    push(new Uint8Array([autoCut && isLast ? 0x1a : 0x0c]));
   }
 
   const full: Uint8Array = new Uint8Array(totalLen);

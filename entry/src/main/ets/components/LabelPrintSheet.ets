@@ -28,6 +28,7 @@ export struct LabelPrintSheet {
   @State includeProfile: boolean = true;
   @State tapeWidthMm: number = 12;
   @State copies: number = 1;
+  @State autoCut: boolean = true;
   @State devices: PairedBtDevice[] = [];
   @State selMac: string = '';
   @State printing: boolean = false;
@@ -162,7 +163,8 @@ export struct LabelPrintSheet {
       line1: this.line1,
       line2: this.buildLine2(),
       tapeWidthMm: this.tapeWidthMm,
-      copies: this.copies
+      copies: this.copies,
+      autoCut: this.autoCut
     });
     if (this.closed) {
       return;
@@ -210,7 +212,8 @@ export struct LabelPrintSheet {
             Row() {
               Text(`标签带预览（${this.tapeWidthMm}mm TZe）`).fontSize(11.5).fontColor(this.t().muted)
               Blank()
-              Text('黑字白底 · 自动裁切').fontSize(10.5).fontColor(this.t().faint)
+              Text(this.autoCut ? '黑字白底 · 自动裁切' : '黑字白底 · 手动裁切（省带）')
+                .fontSize(10.5).fontColor(this.t().faint)
             }.width('100%')
 
             Column({ space: 2 }) {
@@ -322,6 +325,17 @@ export struct LabelPrintSheet {
                 .width(28).height(26).textAlign(TextAlign.Center)
                 .backgroundColor(this.t().field).borderRadius(7)
                 .onClick(() => { this.copies = Math.min(10, this.copies + 1); })
+            }.width('100%')
+
+            Row({ space: 6 }) {
+              Column({ space: 1 }) {
+                Text('自动裁切').fontSize(12).fontColor(this.t().muted)
+                Text(this.autoCut ? '打印完成自动送纸/裁切' : '省带连打，手动按裁纸键')
+                  .fontSize(10.5).fontColor(this.t().faint)
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.autoCut })
+                .selectedColor(this.t().brand)
+                .onChange((v: boolean) => { this.autoCut = v; })
             }.width('100%')
           }
           .width('100%').padding(10)
