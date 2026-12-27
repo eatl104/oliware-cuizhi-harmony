@@ -1290,114 +1290,198 @@ export struct ProfileEditorSheet {
             .borderRadius(12)
           }
 
-          // 1. 名称与模式
-          Column({ space: 8 }) {
+          // 1. 名称与模式（紧凑单行，对标 Web）
+          Column({ space: 4 }) {
+            Row({ space: 6 }) {
+              TextInput({ text: this.nameText, placeholder: '方案名（支持中文）' })
+                .height(34).fontSize(13.5).fontColor(this.t().ink)
+                .placeholderColor(this.t().faint)
+                .backgroundColor(this.t().field).borderRadius(8)
+                .padding({ left: 10, right: 8 })
+                .layoutWeight(1)
+                .onChange((v: string) => { this.nameText = v; })
+
+              Row({ space: 3 }) {
+                Text('压力')
+                  .fontSize(11.5).fontWeight(this.mode === 0 ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.mode === 0 ? this.t().onBrand : this.t().ink)
+                  .padding({ left: 9, right: 9, top: 6, bottom: 6 })
+                  .backgroundColor(this.mode === 0 ? this.t().brand : this.t().field)
+                  .borderRadius(8)
+                  .onClick(() => this.switchMode(0))
+                Text('流速')
+                  .fontSize(11.5).fontWeight(this.mode === 1 ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.mode === 1 ? this.t().onBrand : this.t().ink)
+                  .padding({ left: 9, right: 9, top: 6, bottom: 6 })
+                  .backgroundColor(this.mode === 1 ? '#38BDF8' : this.t().field)
+                  .borderRadius(8)
+                  .onClick(() => this.switchMode(1))
+              }
+            }.width('100%')
+
             Row() {
-              Text('方案名称').fontSize(12).fontColor(this.t().muted)
+              Text(this.mode === 1 ? '流速曲线 (ml/s)' : '压力曲线 (bar)')
+                .fontSize(10.5).fontColor(this.t().faint)
               Blank()
               Text(`${encodeUtf8Max(this.nameText, 256).length}/23 B`)
-                .fontSize(11)
+                .fontSize(10.5)
                 .fontColor(encodeUtf8Max(this.nameText, 256).length > 23 ? this.t().warn : this.t().faint)
             }.width('100%')
-
-            TextInput({ text: this.nameText, placeholder: '输入中文或英文方案名' })
-              .height(36).fontSize(13.5).fontColor(this.t().ink)
-              .placeholderColor(this.t().faint)
-              .backgroundColor(this.t().field).borderRadius(8)
-              .padding({ left: 10, right: 10 })
-              .onChange((v: string) => { this.nameText = v; })
-
-            Row({ space: 8 }) {
-              Text('曲线模式').fontSize(12).fontColor(this.t().muted)
-              Blank()
-              Text('压力曲线 (bar)')
-                .fontSize(12).fontWeight(this.mode === 0 ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.mode === 0 ? this.t().onBrand : this.t().ink)
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                .backgroundColor(this.mode === 0 ? this.t().brand : this.t().field)
-                .borderRadius(14)
-                .onClick(() => this.switchMode(0))
-              Text('流量曲线 (ml/s)')
-                .fontSize(12).fontWeight(this.mode === 1 ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.mode === 1 ? this.t().onBrand : this.t().ink)
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                .backgroundColor(this.mode === 1 ? this.t().brand : this.t().field)
-                .borderRadius(14)
-                .onClick(() => this.switchMode(1))
-            }.width('100%')
           }
-          .width('100%').padding(10)
+          .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 6 })
           .backgroundColor(this.t().card)
           .border({ width: 1, color: this.t().line })
           .borderRadius(12)
 
-          // 3. 基础与原厂高级参数
-          Column({ space: 8 }) {
-            this.stepperRow('萃取水温', `${this.tc} °C`,
-              () => { this.tc = Math.max(50, this.tc - 1); },
-              () => { this.tc = Math.min(98, this.tc + 1); })
-            Slider({ value: this.tc, min: 50, max: 98, step: 1, style: SliderStyle.OutSet })
-              .trackColor(this.t().line).selectedColor(this.t().brand).blockColor(this.t().brand).height(20)
-              .onChange((v: number) => { this.tc = Math.round(v); })
+          // 2. 基础参数 2×2 紧凑网格（对标 Web .pe-grid，省掉大滑块让曲线直接在首屏可见）
+          Column({ space: 6 }) {
+            Row({ space: 6 }) {
+              // 水温
+              Row({ space: 4 }) {
+                Text('水温').fontSize(12).fontColor(this.t().muted)
+                Blank()
+                Text('−')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.tc = Math.max(50, this.tc - 1); })
+                Text(`${this.tc}°C`)
+                  .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
+                  .width(42).textAlign(TextAlign.Center)
+                Text('+')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.tc = Math.min(98, this.tc + 1); })
+              }
+              .layoutWeight(1).height(38).padding({ left: 9, right: 9 })
+              .backgroundColor(this.t().card)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(10)
+
+              // 液重（点击数值可一键开关按重停）
+              Row({ space: 4 }) {
+                Text('液重').fontSize(12).fontColor(this.t().muted)
+                Blank()
+                Text('−')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.tw = Math.max(0, this.tw - 1); })
+                Text(this.tw === 0 ? '关闭' : `${this.tw}g`)
+                  .fontSize(13).fontWeight(FontWeight.Bold)
+                  .fontColor(this.tw === 0 ? this.t().faint : this.t().brand)
+                  .width(42).textAlign(TextAlign.Center)
+                  .onClick(() => { this.tw = this.tw === 0 ? 36 : 0; })
+                Text('+')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.tw = Math.min(250, this.tw + 1); })
+              }
+              .layoutWeight(1).height(38).padding({ left: 9, right: 9 })
+              .backgroundColor(this.t().card)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(10)
+            }.width('100%')
 
             Row({ space: 6 }) {
-              Text('目标液重').fontSize(12).fontColor(this.t().muted)
-              Text(this.tw === 0 ? '已关闭' : '设为0关闭')
-                .fontSize(10.5).fontColor(this.tw === 0 ? this.t().faint : this.t().brand)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.t().field).borderRadius(8)
-                .onClick(() => { this.tw = this.tw === 0 ? 36 : 0; })
-              Blank()
-              Text('−')
-                .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-                .width(28).height(26).textAlign(TextAlign.Center)
-                .backgroundColor(this.t().field).borderRadius(7)
-                .onClick(() => { this.tw = Math.max(0, this.tw - 1); })
-              Text(this.tw === 0 ? '关闭' : `${this.tw} g`)
-                .fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
-                .width(66).textAlign(TextAlign.Center)
-              Text('+')
-                .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-                .width(28).height(26).textAlign(TextAlign.Center)
-                .backgroundColor(this.t().field).borderRadius(7)
-                .onClick(() => { this.tw = Math.min(250, this.tw + 1); })
-            }.width('100%')
-            Slider({ value: this.tw, min: 0, max: 250, step: 1, style: SliderStyle.OutSet })
-              .trackColor(this.t().line).selectedColor(this.t().brand).blockColor(this.t().brand).height(20)
-              .onChange((v: number) => { this.tw = Math.round(v); })
-
-            this.stepperRow('预浸时长', this.pre === 0 ? '关闭' : `${this.pre} s`,
-              () => { this.pre = Math.max(0, this.pre - 1); },
-              () => { this.pre = Math.min(20, this.pre + 1); })
-
-            if (this.binReady && this.mode === 0) {
-              Row({ space: 6 }) {
-                Text('预浸强度').fontSize(12).fontColor(this.t().muted)
+              // 预浸时长
+              Row({ space: 4 }) {
+                Text('预浸').fontSize(12).fontColor(this.t().muted)
                 Blank()
-                ForEach([0, 1, 2], (lvl: number) => {
-                  Text(lvl === 0 ? '低' : (lvl === 1 ? '中' : '高'))
-                    .fontSize(12)
-                    .fontWeight(this.soakLvl === lvl ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.soakLvl === lvl ? this.t().onBrand : this.t().ink)
-                    .width(44).height(26).textAlign(TextAlign.Center)
-                    .backgroundColor(this.soakLvl === lvl ? this.t().brand : this.t().field)
-                    .borderRadius(10)
-                    .onClick(() => { this.soakLvl = lvl; })
-                })
-              }.width('100%')
-            } else if (this.binReady) {
-              this.stepperRow('预浸流速', `${this.preFlow.toFixed(1)} ml/s`,
-                () => { this.preFlow = Math.max(1.0, Math.round((this.preFlow - 0.2) * 10) / 10); },
-                () => { this.preFlow = Math.min(4.0, Math.round((this.preFlow + 0.2) * 10) / 10); })
-              this.stepperRow('最高限压', `${this.maxP} bar`,
-                () => { this.maxP = Math.max(1, this.maxP - 1); },
-                () => { this.maxP = Math.min(12, this.maxP + 1); })
+                Text('−')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.pre = Math.max(0, this.pre - 1); })
+                Text(this.pre === 0 ? '关闭' : `${this.pre}s`)
+                  .fontSize(13).fontWeight(FontWeight.Bold)
+                  .fontColor(this.pre === 0 ? this.t().faint : this.t().brand)
+                  .width(42).textAlign(TextAlign.Center)
+                Text('+')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.pre = Math.min(20, this.pre + 1); })
+              }
+              .layoutWeight(1).height(38).padding({ left: 9, right: 9 })
+              .backgroundColor(this.t().card)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(10)
+
+              // 预浸档位（压力） / 预浸流速（流速）
+              if (this.mode === 0) {
+                Row({ space: 4 }) {
+                  Text('档位').fontSize(12).fontColor(this.t().muted)
+                  Blank()
+                  ForEach([0, 1, 2], (lvl: number) => {
+                    Text(lvl === 0 ? '低' : (lvl === 1 ? '中' : '高'))
+                      .fontSize(11.5)
+                      .fontWeight(this.soakLvl === lvl ? FontWeight.Bold : FontWeight.Normal)
+                      .fontColor(this.soakLvl === lvl ? this.t().onBrand : this.t().ink)
+                      .width(28).height(24).textAlign(TextAlign.Center)
+                      .backgroundColor(this.soakLvl === lvl ? this.t().brand : this.t().field)
+                      .borderRadius(6)
+                      .onClick(() => { this.soakLvl = lvl; })
+                  })
+                }
+                .layoutWeight(1).height(38).padding({ left: 9, right: 9 })
+                .backgroundColor(this.t().card)
+                .border({ width: 1, color: this.t().line })
+                .borderRadius(10)
+                .opacity(this.pre > 0 ? 1 : 0.45)
+              } else {
+                Row({ space: 4 }) {
+                  Text('预流').fontSize(12).fontColor(this.t().muted)
+                  Blank()
+                  Text('−')
+                    .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                    .width(24).height(24).textAlign(TextAlign.Center)
+                    .backgroundColor(this.t().field).borderRadius(6)
+                    .onClick(() => { this.preFlow = Math.max(1.0, Math.round((this.preFlow - 0.2) * 10) / 10); })
+                  Text(this.preFlow.toFixed(1))
+                    .fontSize(13).fontWeight(FontWeight.Bold).fontColor('#38BDF8')
+                    .width(36).textAlign(TextAlign.Center)
+                  Text('+')
+                    .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                    .width(24).height(24).textAlign(TextAlign.Center)
+                    .backgroundColor(this.t().field).borderRadius(6)
+                    .onClick(() => { this.preFlow = Math.min(4.0, Math.round((this.preFlow + 0.2) * 10) / 10); })
+                }
+                .layoutWeight(1).height(38).padding({ left: 9, right: 9 })
+                .backgroundColor(this.t().card)
+                .border({ width: 1, color: this.t().line })
+                .borderRadius(10)
+                .opacity(this.pre > 0 ? 1 : 0.45)
+              }
+            }.width('100%')
+
+            // 仅流速模式显示控流限压
+            if (this.mode === 1) {
+              Row({ space: 6 }) {
+                Text('最大压力上限（控流限压）').fontSize(12).fontColor(this.t().muted)
+                Blank()
+                Text('−')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.maxP = Math.max(1, this.maxP - 1); })
+                Text(`${this.maxP} bar`)
+                  .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
+                  .width(50).textAlign(TextAlign.Center)
+                Text('+')
+                  .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(6)
+                  .onClick(() => { this.maxP = Math.min(12, this.maxP + 1); })
+              }
+              .width('100%').height(38).padding({ left: 10, right: 10 })
+              .backgroundColor(this.t().card)
+              .border({ width: 1, color: this.t().line })
+              .borderRadius(10)
             }
-          }
-          .width('100%').padding(10)
-          .backgroundColor(this.t().card)
-          .border({ width: 1, color: this.t().line })
-          .borderRadius(12)
+          }.width('100%')
 
           // 3. 交互式曲线与分段编辑（紧贴一起，拖动滑标/点预设芯片即时可见）
           this.curveAndStepCard()
