@@ -994,21 +994,22 @@ export struct MachineLiveCard {
       return;
     }
     const ctx: CanvasRenderingContext2D = this.dialCanvasCtx;
-    const size: number = 224;
+    const size: number = 240;
     const cx: number = size / 2;
     const cy: number = size / 2;
     ctx.clearRect(0, 0, size, size);
 
-    // 双层外框细线（对应原型 r=224 / r=217）
-    ctx.strokeStyle = 'rgba(31, 28, 24, 0.14)';
+    const isDark: boolean = this.themeName !== 'warm' && this.themeName !== 'cream';
+    // 双层外框细线（自适应深浅主题）
+    ctx.strokeStyle = isDark ? 'rgba(240, 237, 230, 0.16)' : 'rgba(31, 28, 24, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(cx, cy, 110, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 118, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(31, 28, 24, 0.08)';
+    ctx.strokeStyle = isDark ? 'rgba(240, 237, 230, 0.08)' : 'rgba(31, 28, 24, 0.08)';
     ctx.beginPath();
-    ctx.arc(cx, cy, 105, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 113, 0, Math.PI * 2);
     ctx.stroke();
 
     // 4 象限实时进度（左上压力 / 右上液重 / 左下流量 / 右下温度）
@@ -1021,8 +1022,9 @@ export struct MachineLiveCard {
     const tFrac: number = this.connected && this.groupTemp > 0
       ? Math.max(0, Math.min(1, (this.groupTemp - 55) / 50)) : 0;
 
-    const rOut: number = 100;
-    const rIn: number = 91;
+    const rOut: number = 108;
+    const rIn: number = 99;
+    const unlitCol: string = isDark ? 'rgba(240, 237, 230, 0.14)' : 'rgba(31, 28, 24, 0.12)';
     for (let i: number = 0; i < 120; i++) {
       const mod: number = i % 30;
       if (mod === 0 || mod === 29) {
@@ -1031,10 +1033,10 @@ export struct MachineLiveCard {
       const deg: number = i * 3;
       const rad: number = (deg - 90) * Math.PI / 180;
       let lit: boolean = false;
-      let col: string = 'rgba(31, 28, 24, 0.12)';
+      let col: string = unlitCol;
       if (i < 30) {
         const k: number = i / 28;
-        if (k <= wFrac) { lit = true; col = '#1F1C18'; }
+        if (k <= wFrac) { lit = true; col = isDark ? '#F0EDE6' : '#1F1C18'; }
       } else if (i < 60) {
         const k: number = (60 - i) / 28;
         if (k <= tFrac) { lit = true; col = '#D4882A'; }
@@ -1344,13 +1346,13 @@ export struct MachineLiveCard {
   precisionDialWidget() {
     Stack({ alignContent: Alignment.Center }) {
       Canvas(this.dialCanvasCtx)
-        .width(224).height(224)
+        .width(240).height(240)
         .onReady(() => {
           this.dialCanvasReady = true;
           this.drawDial();
         })
 
-      // 中心计时器（对应原型 .center）
+      // 中心计时器
       Column({ space: 1 }) {
         Text(this.stateLabel())
           .fontSize(10.5).fontWeight(FontWeight.Medium)
@@ -1358,62 +1360,66 @@ export struct MachineLiveCard {
           .maxLines(1)
         Row({ space: 2 }) {
           Text((this.elapsedMs / 1000).toFixed(1))
-            .fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Text('s').fontSize(11).fontColor(this.t().muted).margin({ top: 8 })
+            .fontSize(25).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text('s').fontSize(11).fontColor(this.t().muted).margin({ top: 7 })
         }
       }
       .alignItems(HorizontalAlign.Center)
 
-      // 左上：压力
-      Column({ space: 1 }) {
+      // 左上：压力（镜像对称居中于 x=82, y=50，完全避开内刻度环 rIn=99）
+      Column({ space: 2 }) {
         Text('压力').fontSize(9.5).fontColor(this.t().muted)
         Row({ space: 2 }) {
           Text(this.connected ? this.pressure.toFixed(1) : '--')
-            .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Text('bar').fontSize(9).fontColor(this.t().faint).margin({ top: 4 })
+            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text('bar').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
         }
       }
+      .width(72)
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 38, y: 36 })
+      .position({ x: 46, y: 50 })
 
-      // 右上：液重 / 称豆
-      Column({ space: 1 }) {
+      // 右上：液重 / 称豆（镜像对称居中于 x=158, y=50）
+      Column({ space: 2 }) {
         Text(this.doseArmed ? '称豆' : '液重').fontSize(9.5).fontColor(this.t().muted)
         Row({ space: 2 }) {
           Text(this.displayYieldValue())
-            .fontSize(16).fontWeight(FontWeight.Bold)
+            .fontSize(15.5).fontWeight(FontWeight.Bold)
             .fontColor(this.heldYield >= 0 && !this.recording ? this.t().coffee : this.t().ink)
-          Text('g').fontSize(9).fontColor(this.t().faint).margin({ top: 4 })
+          Text('g').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
         }
       }
+      .width(72)
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 132, y: 36 })
+      .position({ x: 122, y: 50 })
 
-      // 左下：流量（冰蓝色）
-      Column({ space: 1 }) {
+      // 左下：流量（镜像对称居中于 x=82, y=152）
+      Column({ space: 2 }) {
         Text('流量').fontSize(9.5).fontColor(this.t().muted)
         Row({ space: 2 }) {
           Text(this.connected ? this.flow.toFixed(1) : '--')
-            .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.t().coffee)
-          Text('ml/s').fontSize(9).fontColor(this.t().faint).margin({ top: 4 })
+            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().coffee)
+          Text('ml/s').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
         }
       }
+      .width(72)
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 34, y: 146 })
+      .position({ x: 46, y: 152 })
 
-      // 右下：萃取温度
-      Column({ space: 1 }) {
+      // 右下：萃取温度（镜像对称居中于 x=158, y=152）
+      Column({ space: 2 }) {
         Text('萃取温度').fontSize(9.5).fontColor(this.t().muted)
         Row({ space: 2 }) {
           Text(this.connected && this.groupTemp > 0 ? `${this.groupTemp}` : '--')
-            .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Text('°C').fontSize(9).fontColor(this.t().faint).margin({ top: 4 })
+            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text('°C').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
         }
       }
+      .width(72)
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 130, y: 146 })
+      .position({ x: 122, y: 152 })
     }
-    .width(224).height(224)
+    .width(240).height(240)
   }
 
   build() {
@@ -1459,7 +1465,7 @@ export struct MachineLiveCard {
             .justifyContent(FlexAlign.Center)
             this.actionButtonsRow(true)
           }
-          .width(248)
+          .width(256)
           .alignItems(HorizontalAlign.Center)
 
           Column({ space: 8 }) {
