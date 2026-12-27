@@ -11,7 +11,10 @@ import { syncSystemBarTheme } from '../entryability/EntryAbility';
 import { DEFAULT_SYNC_URL, Repo, SyncOutcome } from '../data/Repo';
 import { loadAiApiKey, saveAiApiKey, SaveSecretResult } from '../data/SecretStore';
 import { cancelBeanPeakReminder, loadRestRules, syncScheduledReminders } from '../data/RestRuleStore';
-import { discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup, restoreOliwareProfiles } from '../data/OliwareClient';
+import {
+  discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup,
+  fetchOliwareShotList, fetchOliwareShotProfile, OliwareShotFile, restoreOliwareProfiles
+} from '../data/OliwareClient';
 import {
   AppDoc, Bean, BeanBatch, BEAN_COLORS, COMMON_TASTE, DEFAULT_BASE, FLAVORS, newDoc,
   OliwareProfileItem, RestRuleItem, ScreenProfile, Seg, Shot, Theme, themeOf, zeroSensory
@@ -109,12 +112,17 @@ struct Index {
   private toastTimer: number = -1;
   private syncTimer: number = -1;
   private startupSyncTimer: number = -1;
+  private autoBackfillTimer: number = -1;
+  private autoBackfillBusy: boolean = false;
+  private lastAutoBackfillAt: number = 0;
+  private pageAlive: boolean = true;
   private docRev: number = 1;
   private lastSyncedRev: number = 0;
   private syncPending: boolean = false;
   private aiKeyDirty: boolean = false;
 
   aboutToAppear(): void {
+    this.pageAlive = true;
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.ctx = ctx;
     try {
@@ -163,9 +171,20 @@ struct Index {
         }
       }, 1200);
     }
+
+    if (this.machineHost.trim() !== '') {
+      this.scheduleAutoBackfillMachineShots(2200, false);
+    }
+  }
+
+  onPageShow(): void {
+    if (this.machineHost.trim() !== '') {
+      this.scheduleAutoBackfillMachineShots(1200, false);
+    }
   }
 
   aboutToDisappear(): void {
+    this.pageAlive = false;
     this.repo.flushPendingSave();
     if (this.toastTimer !== -1) {
       clearTimeout(this.toastTimer);
@@ -178,6 +197,10 @@ struct Index {
     if (this.startupSyncTimer !== -1) {
       clearTimeout(this.startupSyncTimer);
       this.startupSyncTimer = -1;
+    }
+    if (this.autoBackfillTimer !== -1) {
+      clearTimeout(this.autoBackfillTimer);
+      this.autoBackfillTimer = -1;
     }
   }
 
@@ -686,6 +709,9 @@ struct Index {
         value: '删除',
         fontColor: this.t().danger,
         action: () => {
+          if (r.machineShotFile && r.machineShotFile.trim() !== '') {
+            this.rememberIgnoredMachineShot(r.machineShotFile.trim());
+          }
           this.doc.shots = this.doc.shots.filter((s: Shot): boolean => s.id !== r.id);
           this.doc.deleted = [...this.doc.deleted, { id: r.id, kind: 'shot', at: Date.now() }];
           this.commitDoc(false, false);
@@ -776,6 +802,7 @@ struct Index {
     this.machineHost = found.host;
     this.repo.setSetting('oliwareHost', found.host);
     this.toast(`已发现咖啡机：${found.host}`);
+    this.scheduleAutoBackfillMachineShots(800, true);
   }
 
   private knownProfileNames(): string[] {
@@ -841,7 +868,172 @@ struct Index {
     this.toast(msg);
   }
 
-  private handleBatchImportMachineShots(imported: ParsedOliwareShot[]): void {
+  private loadIgnoredMachineShots(): Set<string> {
+    const raw: string = this.repo.getSetting('ignoredMachineShots', '');
+    const set: Set<string> = new Set<string>();
+    if (raw.trim() === '') {
+      return set;
+    }
+    raw.split(',').forEach((part: string) => {
+      const f: string = part.trim();
+      if (f !== '') {
+        set.add(f);
+      }
+    });
+    return set;
+  }
+
+  private rememberIgnoredMachineShot(fname: string): void {
+    const set: Set<string> = this.loadIgnoredMachineShots();
+    set.add(fname);
+    const list: string[] = [];
+    set.forEach((v: string) => { list.push(v); });
+    const trimmed: string[] = list.length > 200 ? list.slice(list.length - 200) : list;
+    this.repo.setSetting('ignoredMachineShots', trimmed.join(','));
+  }
+
+  private scheduleAutoBackfillMachineShots(delayMs: number, force: boolean): void {
+    if (!this.pageAlive || this.machineHost.trim() === '') {
+      return;
+    }
+    if (this.autoBackfillTimer !== -1) {
+      clearTimeout(this.autoBackfillTimer);
+      this.autoBackfillTimer = -1;
+    }
+    this.autoBackfillTimer = setTimeout(() => {
+      this.autoBackfillTimer = -1;
+      this.autoBackfillMachineShots(force);
+    }, delayMs);
+  }
+
+  private async autoBackfillMachineShots(force: boolean): Promise<void> {
+    if (!this.pageAlive || this.autoBackfillBusy) {
+      return;
+    }
+    const host: string = this.machineHost.trim();
+    if (host === '') {
+      return;
+    }
+    if (!force && Date.now() - this.lastAutoBackfillAt < 30000) {
+      return;
+    }
+    if (this.syncing) {
+      this.scheduleAutoBackfillMachineShots(2000, force);
+      return;
+    }
+    this.autoBackfillBusy = true;
+    this.lastAutoBackfillAt = Date.now();
+    try {
+      const files: OliwareShotFile[] = await fetchOliwareShotList(host);
+      if (!this.pageAlive || files.length === 0) {
+        return;
+      }
+      const importedFiles: Set<string> = new Set<string>();
+      for (let i: number = 0; i < this.doc.shots.length; i++) {
+        const mf: string | undefined = this.doc.shots[i].machineShotFile;
+        if (mf !== undefined && mf !== '') {
+          importedFiles.add(mf);
+        }
+      }
+      const ignoredFiles: Set<string> = this.loadIgnoredMachineShots();
+
+      const tsMap: Map<string, number> = new Map<string, number>();
+      let minValidTs: number = 0;
+      let maxUndatedNo: number = 0;
+      for (let i: number = 0; i < files.length; i++) {
+        const item: OliwareShotFile = files[i];
+        if (item.ts !== undefined && item.ts >= 1700000000) {
+          tsMap.set(item.f, item.ts);
+          if (minValidTs === 0 || item.ts < minValidTs) {
+            minValidTs = item.ts;
+          }
+        } else {
+          const no: number = item.no || parseInt(item.f, 10) || 0;
+          if (no > maxUndatedNo) {
+            maxUndatedNo = no;
+          }
+        }
+      }
+      const undatedAnchorSec: number = minValidTs > 0 ? (minValidTs - 86400) : Math.floor(Date.now() / 1000);
+
+      const missing: OliwareShotFile[] = [];
+      let taggedLiveCount: number = 0;
+      for (let i: number = 0; i < files.length; i++) {
+        const item: OliwareShotFile = files[i];
+        if (importedFiles.has(item.f) || ignoredFiles.has(item.f)) {
+          continue;
+        }
+        // 若该杯已通过实时 WebSocket 自动记录，按时间戳（±90s）与时长（±4s）关联文件名避免重复导入
+        let matchedLive: boolean = false;
+        if (item.ts !== undefined && item.ts >= 1700000000) {
+          const itemMs: number = item.ts * 1000;
+          for (let j: number = 0; j < this.doc.shots.length; j++) {
+            const s: Shot = this.doc.shots[j];
+            if (s.machineShotFile && s.machineShotFile !== '') {
+              continue;
+            }
+            const sMs: number = new Date(s.createdAt).getTime();
+            if (isNaN(sMs) || Math.abs(sMs - itemMs) > 90000) {
+              continue;
+            }
+            const itemDur: number = item.dur || 0;
+            const sDur: number = Number(s.time) || (s.screenProfile ? s.screenProfile.duration : 0) || 0;
+            if (itemDur <= 0 || sDur <= 0 || Math.abs(sDur - itemDur) <= 4) {
+              s.machineShotFile = item.f;
+              importedFiles.add(item.f);
+              taggedLiveCount++;
+              matchedLive = true;
+              break;
+            }
+          }
+        }
+        if (!matchedLive) {
+          missing.push(item);
+        }
+      }
+
+      if (missing.length === 0) {
+        if (taggedLiveCount > 0 && this.pageAlive) {
+          this.commitDoc(false, false, true);
+        }
+        return;
+      }
+
+      const imported: ParsedOliwareShot[] = [];
+      for (let i: number = 0; i < missing.length; i++) {
+        if (!this.pageAlive) {
+          return;
+        }
+        const item: OliwareShotFile = missing[i];
+        const parsed: ParsedOliwareShot | null = await fetchOliwareShotProfile(host, item.f);
+        if (parsed !== null) {
+          const ts: number | undefined = tsMap.get(item.f);
+          if (ts !== undefined) {
+            parsed.shotTs = ts;
+          } else {
+            const no: number = parsed.number || item.no || parseInt(item.f, 10) || 0;
+            parsed.shotTs = undatedAnchorSec - Math.max(0, maxUndatedNo - no) * 60;
+          }
+          imported.push(parsed);
+        }
+      }
+
+      if (!this.pageAlive) {
+        return;
+      }
+      if (imported.length > 0) {
+        this.handleBatchImportMachineShots(imported, true);
+      } else if (taggedLiveCount > 0) {
+        this.commitDoc(false, false, true);
+      }
+    } catch (e) {
+      hilog.warn(0x0C0F, TAG, 'autoBackfillMachineShots failed: %{public}s', `${e}`);
+    } finally {
+      this.autoBackfillBusy = false;
+    }
+  }
+
+  private handleBatchImportMachineShots(imported: ParsedOliwareShot[], isAuto: boolean = false): void {
     const curBean: Bean | null = this.currentBean();
     const beanId: string = curBean !== null ? curBean.id : '';
     const activeBatch: BeanBatch | null = curBean !== null ? activeBatchOf(curBean) : null;
@@ -893,7 +1085,7 @@ struct Index {
       (a: Shot, b: Shot) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
     this.commitDoc(false, false, true);
-    this.toast(`已批量补录 ${created.length} 条机内萃取记录`);
+    this.toast(isAuto ? `已自动补录 ${created.length} 条机内萃取记录` : `已批量补录 ${created.length} 条机内萃取记录`);
   }
 
   private findCompareProfileFor(target: Shot): ScreenProfile | null {
@@ -1063,6 +1255,9 @@ struct Index {
         const cleaned: string = this.machineHost.trim();
         this.machineHost = cleaned;
         this.repo.setSetting('oliwareHost', cleaned);
+        if (cleaned !== '') {
+          this.scheduleAutoBackfillMachineShots(800, true);
+        }
         this.toast(cleaned !== '' ? '已保存咖啡机地址' : '已关闭咖啡机直连');
       },
       onDiscoverMachine: () => this.handleDiscoverMachine(),
