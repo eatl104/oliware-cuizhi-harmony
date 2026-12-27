@@ -1759,7 +1759,6 @@ export struct BrewTab {
             .alignItems(VerticalAlign.Top)
           } else {
             this.beanCard()
-            this.quickResetRow()
             this.machineLiveSection()
             this.capturedCurveCard()
             this.basicParamsCard()
