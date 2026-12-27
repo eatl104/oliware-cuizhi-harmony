@@ -358,10 +358,35 @@ export struct LogTab {
       return;
     }
     this.syncLoading = true;
+    const tsMap: Map<string, number> = new Map<string, number>();
+    let minValidTs: number = 0;
+    let maxUndatedNo: number = 0;
+    this.machineShotFiles.forEach((item: OliwareShotFile) => {
+      if (item.ts !== undefined && item.ts >= 1700000000) {
+        tsMap.set(item.f, item.ts);
+        if (minValidTs === 0 || item.ts < minValidTs) {
+          minValidTs = item.ts;
+        }
+      } else {
+        const no: number = item.no || parseInt(item.f, 10) || 0;
+        if (no > maxUndatedNo) {
+          maxUndatedNo = no;
+        }
+      }
+    });
+    const undatedAnchorSec: number = minValidTs > 0 ? (minValidTs - 86400) : Math.floor(Date.now() / 1000);
     const imported: ParsedOliwareShot[] = [];
     for (let i: number = 0; i < this.selectedFiles.length; i++) {
-      const parsed: ParsedOliwareShot | null = await fetchOliwareShotProfile(this.machineHost, this.selectedFiles[i]);
+      const fname: string = this.selectedFiles[i];
+      const parsed: ParsedOliwareShot | null = await fetchOliwareShotProfile(this.machineHost, fname);
       if (parsed !== null) {
+        const ts: number | undefined = tsMap.get(fname);
+        if (ts !== undefined) {
+          parsed.shotTs = ts;
+        } else {
+          const no: number = parsed.number || parseInt(fname, 10) || 0;
+          parsed.shotTs = undatedAnchorSec - Math.max(0, maxUndatedNo - no) * 60;
+        }
         imported.push(parsed);
       }
     }

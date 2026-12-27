@@ -10,14 +10,15 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { syncSystemBarTheme } from '../entryability/EntryAbility';
 import { DEFAULT_SYNC_URL, Repo, SyncOutcome } from '../data/Repo';
 import { loadAiApiKey, saveAiApiKey, SaveSecretResult } from '../data/SecretStore';
+import { cancelBeanPeakReminder, loadRestRules, syncScheduledReminders } from '../data/RestRuleStore';
 import { discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup, restoreOliwareProfiles } from '../data/OliwareClient';
 import {
   AppDoc, Bean, BeanBatch, BEAN_COLORS, COMMON_TASTE, DEFAULT_BASE, FLAVORS, newDoc,
-  OliwareProfileItem, ScreenProfile, Seg, Shot, Theme, themeOf, zeroSensory
+  OliwareProfileItem, RestRuleItem, ScreenProfile, Seg, Shot, Theme, themeOf, zeroSensory
 } from '../model/Model';
 import {
   activeBatchOf, addBeanBatch, ageOn, batchCountOf, beanUsage, bestShotOf, buildDocAnalytics,
-  buildSingleShotExport, copySnapshot, daysSince, dispProfileName, DocAnalytics, emptyAnalytics,
+  buildSingleShotExport, copySnapshot, daysSince, dispProfileName, DocAnalytics, effectiveRestWindow, emptyAnalytics,
   inferModeFromProfile, iso, normMode, normTrig, normalizeDoc, pad2, ParsedOliwareShot, presetOf,
   sanitizeProfileAliases, shotProfileRaw, SingleShotExportDoc, snapshotFromShot,
   syncActiveBatchFromBean, todayIso, Usage, uuid
@@ -71,6 +72,7 @@ struct Index {
   @State beanFormInitRev: number = 1;
   @State beanFormInitial: BeanDraft = newBeanDraft(false);
   @State recentBeanColors: string[] = [];
+  @State restRules: Record<string, RestRuleItem> = {};
   @State settingsOpen: boolean = false;
   @State calibOpen: boolean = false;
   @State calibBeanId: string = '';
@@ -133,6 +135,9 @@ struct Index {
 
     this.themeName = this.doc.theme || 'obsidian';
     syncSystemBarTheme(ctx, this.themeName);
+    loadRestRules(ctx).then((rules: Record<string, RestRuleItem>) => {
+      this.restRules = rules;
+    });
 
     this.nickInput = this.doc.nickname || '';
     this.syncUrl = this.repo.getSetting('url', DEFAULT_SYNC_URL);
@@ -517,6 +522,9 @@ struct Index {
         this.editTargetShot = null;
         this.brewLoadRev = this.brewLoadRev + 1;
       }
+      if (this.ctx !== null) {
+        syncScheduledReminders(this.ctx, this.doc.beans, this.restRules, saved.id);
+      }
       this.toast('咖啡豆档案已保存');
     } else {
       this.doc.beans = [...this.doc.beans, saved];
@@ -589,6 +597,9 @@ struct Index {
           if (deletedCurrent) {
             this.editTargetShot = null;
             this.brewLoadRev = this.brewLoadRev + 1;
+          }
+          if (this.ctx !== null) {
+            cancelBeanPeakReminder(this.ctx, b.id);
           }
           this.toast('已删除豆子');
         }
@@ -834,14 +845,16 @@ struct Index {
     const curBean: Bean | null = this.currentBean();
     const beanId: string = curBean !== null ? curBean.id : '';
     const activeBatch: BeanBatch | null = curBean !== null ? activeBatchOf(curBean) : null;
-    const nowIso: string = new Date().toISOString();
     const nowMs: number = Date.now();
     const created: Shot[] = [];
     imported.forEach((p: ParsedOliwareShot, i: number) => {
       const zhName: string = dispProfileName(p.profileName, this.doc.profileAliases);
+      const createdIso: string = (p.shotTs !== undefined && p.shotTs >= 1700000000)
+        ? new Date(p.shotTs * 1000).toISOString()
+        : new Date(nowMs - i * 1000).toISOString();
       const s: Shot = {
         id: uuid(),
-        createdAt: new Date(nowMs - i * 1000).toISOString(),
+        createdAt: createdIso,
         schema: this.doc.schema,
         beanId: beanId,
         batchId: activeBatch !== null ? activeBatch.id : undefined,
@@ -869,14 +882,16 @@ struct Index {
         note: `机内补录 #${p.number}（${zhName}）`,
         tasters: [],
         machine: { espresso: this.doc.machine.espresso, grinder: this.doc.machine.grinder },
-        beanAge: curBean !== null && curBean.roastDate ? ageOn(curBean.roastDate, nowIso) : 0,
+        beanAge: curBean !== null && curBean.roastDate ? ageOn(curBean.roastDate, createdIso) : 0,
         screenProfile: p.profile,
         machineShotFile: p.sourceFile,
         updatedAt: nowMs
       };
       created.push(s);
     });
-    this.doc.shots = [...created, ...this.doc.shots];
+    this.doc.shots = [...created, ...this.doc.shots].sort(
+      (a: Shot, b: Shot) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
     this.commitDoc(false, false, true);
     this.toast(`已批量补录 ${created.length} 条机内萃取记录`);
   }
@@ -1002,6 +1017,7 @@ struct Index {
       themeName: this.themeName,
       isWide: this.isWide(),
       allBeans: this.doc.beans,
+      restRules: this.restRules,
       modes: this.doc.modes,
       recentBeanColors: this.recentBeanColors,
       knownProfiles: this.knownProfileNames(),
@@ -1301,6 +1317,9 @@ struct Index {
           currentBeanName: this.currentBean() !== null ? (this.currentBean() as Bean).name : '',
           currentBeanRoast: this.currentBean() !== null ? (this.currentBean() as Bean).roast : '中烘',
           currentBeanRoastDate: this.currentBean() !== null ? (this.currentBean() as Bean).roastDate : '',
+          currentBeanRestMin: this.currentBean() !== null ? effectiveRestWindow(this.currentBean() as Bean, this.restRules).min : -1,
+          currentBeanRestMax: this.currentBean() !== null ? effectiveRestWindow(this.currentBean() as Bean, this.restRules).max : -1,
+          currentBeanRestTip: this.currentBean() !== null ? effectiveRestWindow(this.currentBean() as Bean, this.restRules).tip : '',
           currentBeanImg: this.currentBean() !== null ? (this.currentBean() as Bean).img : '',
           currentBeanShotCount: this.currentBean() !== null
             ? (this.analytics.shotsByBean.get((this.currentBean() as Bean).id) || []).length : 0,
@@ -1382,6 +1401,15 @@ struct Index {
           espressoName: this.doc.machine.espresso,
           grinderName: this.doc.machine.grinder,
           modes: this.doc.modes,
+          restRules: this.restRules,
+          profileAliases: this.doc.profileAliases || {},
+          onRestRulesChanged: (rules: Record<string, RestRuleItem>) => {
+            this.restRules = rules;
+            this.uiRev = this.uiRev + 1;
+            if (this.ctx !== null) {
+              syncScheduledReminders(this.ctx, this.doc.beans, rules);
+            }
+          },
           getUsage: (b: Bean): Usage => {
             const u: Usage | undefined = this.analytics.usageByBean.get(b.id);
             return u !== undefined ? u : beanUsage(b, []);

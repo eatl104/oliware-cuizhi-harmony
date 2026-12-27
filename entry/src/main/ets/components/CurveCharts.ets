@@ -4,7 +4,7 @@
 import { FlowSample, ScreenProfile, ScreenSample, Shot, Theme, themeOf } from '../model/Model';
 import {
   analyzeScreenProfile, buildTargetPlan, CurveAnalytics, CurveDerivedPoint,
-  daysSince, PhaseMarker, restWindow, TargetCurvePt, TargetPlan
+  daysSince, PhaseMarker, RestWindow, restWindow, TargetCurvePt, TargetPlan
 } from '../model/Logic';
 
 @Extend(Text)
@@ -528,6 +528,20 @@ export struct ScreenProfileSection {
     return height - padBot - Math.max(0, Math.min(1, norm)) * plotH;
   }
 
+  private rScaleMax(): number {
+    let maxR: number = 0;
+    this.curveStats.points.forEach((p: CurveDerivedPoint) => {
+      if (p.resistance > maxR) {
+        maxR = p.resistance;
+      }
+    });
+    if (maxR <= 0) {
+      return 3.5;
+    }
+    const padded: number = Math.ceil(maxR * 1.15 * 2) / 2;
+    return Math.max(3.5, Math.min(25.0, padded));
+  }
+
   private derivedChartPoints(width: number, height: number, kind: string): Array<Array<number>> {
     const points: Array<Array<number>> = [];
     const totalMs: number = this.durationMs();
@@ -536,13 +550,14 @@ export struct ScreenProfileSection {
     const padTop: number = 22;
     const padBot: number = 10;
     const plotH: number = height - padTop - padBot;
+    const rScale: number = this.rScaleMax();
     this.curveStats.points.forEach((p: CurveDerivedPoint) => {
       const val: number = kind === 'liquidFlow' ? p.liquidFlow : p.resistance;
       if (val < 0) {
         return;
       }
       const x: number = padX + Math.max(0, Math.min(1, p.ms / totalMs)) * (width - padX * 2);
-      const norm: number = kind === 'liquidFlow' ? (val / fScale) : (val / 15.0);
+      const norm: number = kind === 'liquidFlow' ? (val / fScale) : (val / rScale);
       const y: number = height - padBot - Math.max(0, Math.min(1, norm)) * plotH;
       points.push([x, y]);
     });
@@ -765,7 +780,7 @@ export struct ScreenProfileSection {
             .border({ width: 1.5, color: '#FFFFFF' })
             .position({
               x: this.xOfMs(this.curveStats.channelingMs, w) - 4,
-              y: h - 10 - Math.max(0, Math.min(1, this.curveStats.channelingR / 15.0)) * (h - 32) - 4
+              y: h - 10 - Math.max(0, Math.min(1, this.curveStats.channelingR / this.rScaleMax())) * (h - 32) - 4
             })
         }
       }
@@ -875,7 +890,7 @@ export struct ScreenProfileSection {
       if (this.curveStats.hasResistance) {
         Row({ space: 4 }) {
           Row().width(7).height(7).borderRadius(4).backgroundColor(this.showResistance ? '#9B59B6' : '#C7C0B5')
-          Text('阻力 P/F²').fontSize(10.5).fontColor(this.showResistance ? this.t().ink : this.t().faint)
+          Text('粉饼阻力').fontSize(10.5).fontColor(this.showResistance ? this.t().ink : this.t().faint)
         }
         .padding({ left: 9, right: 9, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
@@ -1235,25 +1250,35 @@ export struct ScreenProfileSection {
 export struct AgeProgressBar {
   @Prop roast: string = '中烘';
   @Prop roastDate: string = '';
+  @Prop customMin: number = -1;
+  @Prop customMax: number = -1;
+  @Prop customTip: string = '';
   @Prop themeName: string = 'obsidian';
 
   private t(): Theme {
     return themeOf(this.themeName);
   }
 
+  private win(): RestWindow {
+    if (this.customMin >= 0 && this.customMax >= this.customMin) {
+      return { min: this.customMin, max: this.customMax, tip: this.customTip };
+    }
+    return restWindow(this.roast);
+  }
+
   private ageAxis(): number {
-    const w = restWindow(this.roast);
+    const w: RestWindow = this.win();
     return Math.max(w.max + 7, daysSince(this.roastDate) + 3, 28);
   }
 
   private ageWinLeft(): number {
-    const w = restWindow(this.roast);
+    const w: RestWindow = this.win();
     return w.min / this.ageAxis() * 100;
   }
 
   private ageWinWidth(): number {
-    const w = restWindow(this.roast);
-    return (w.max - w.min) / this.ageAxis() * 100;
+    const w: RestWindow = this.win();
+    return Math.max(2, (w.max - w.min) / this.ageAxis() * 100);
   }
 
   /** 修复原版误读 currentBean 烘焙度的 Bug，统一使用当前传入的 this.roast 计算比例。 */
@@ -1265,7 +1290,7 @@ export struct AgeProgressBar {
 
   private ageColor(): string {
     const d: number = daysSince(this.roastDate);
-    const w = restWindow(this.roast);
+    const w: RestWindow = this.win();
     if (d < w.min) {
       return this.t().warn;
     }
@@ -1277,7 +1302,7 @@ export struct AgeProgressBar {
 
   private ageTipShort(): string {
     const d: number = daysSince(this.roastDate);
-    const w = restWindow(this.roast);
+    const w: RestWindow = this.win();
     const label: string = d < w.min ? '养豆中' : (d > w.max ? '偏老' : '适饮期');
     return `第 ${d} 天 · ${label}（适饮 ${w.min}–${w.max} 天）`;
   }

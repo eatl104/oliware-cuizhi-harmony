@@ -1,6 +1,6 @@
 import {
   APPNAME, AUTHOR, AppDoc, Bean, BeanBatch, BeanUsageRow, CmpRow, DEFAULT_BASE, FlowSample, LogFilter, Machine,
-  MachineCombo, OliwareProfileItem, OliwareProfileStep, PRESETS, Preset, SCHEMA, SENS, Sensory, Seg, ScreenProfile,
+  MachineCombo, OliwareProfileItem, OliwareProfileStep, PRESETS, Preset, RestRuleItem, SCHEMA, SENS, Sensory, Seg, ScreenProfile,
   ScreenSample, Shot, Snapshot, StockSummary, TasteCount, Taster, Tombstone, seg, sensorOf, zeroSensory
 } from './Model';
 
@@ -95,6 +95,89 @@ export function restWindow(roast: string): RestWindow {
     return { min: 8, max: 20, tip: '中浅烘' };
   }
   return { min: 7, max: 21, tip: '中烘' };
+}
+
+export function defaultStorageExtraDays(storageMode: string): number {
+  if (storageMode === '冷藏') {
+    return 14;
+  }
+  if (storageMode === '冷冻') {
+    return 90;
+  }
+  return 0;
+}
+
+export function addDaysIso(isoDate: string, deltaDays: number): string {
+  if (!isoDate || isoDate.length < 10) {
+    return '';
+  }
+  const base: Date = new Date(`${isoDate.slice(0, 10)}T00:00:00`);
+  if (isNaN(base.getTime())) {
+    return '';
+  }
+  base.setDate(base.getDate() + Math.round(deltaDays));
+  const y: number = base.getFullYear();
+  const m: string = `${base.getMonth() + 1}`.padStart(2, '0');
+  const day: string = `${base.getDate()}`.padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * 计算单支咖啡豆的有效最佳赏味期：
+ * 优先级：单支豆自定义 > 烘焙商自定义规则 > 烘焙度自定义规则 > 内置默认；
+ * 再叠加保存方式（冷藏/冷冻）延长天数（常温不叠加）。
+ */
+export function effectiveRestWindow(b: Bean, rules?: Record<string, RestRuleItem>): RestWindow {
+  let base: RestWindow = restWindow(b.roast || '中烘');
+  let sourceTag: string = base.tip;
+  if (rules !== undefined && rules !== null) {
+    const rKey: string = `roast:${(b.roast || '中烘').trim()}`;
+    const rRule: RestRuleItem | undefined = rules[rKey];
+    if (rRule !== undefined && rRule !== null &&
+      typeof rRule.min === 'number' && typeof rRule.max === 'number' &&
+      isFinite(rRule.min) && isFinite(rRule.max) && rRule.min >= 0 && rRule.max >= rRule.min) {
+      base = { min: Math.round(rRule.min), max: Math.round(rRule.max), tip: `${b.roast || '中烘'}自定义` };
+      sourceTag = base.tip;
+    }
+    const brand: string = (b.brand || '').trim();
+    if (brand !== '') {
+      const bKey: string = `brand:${brand}`;
+      const bRule: RestRuleItem | undefined = rules[bKey];
+      if (bRule !== undefined && bRule !== null &&
+        typeof bRule.min === 'number' && typeof bRule.max === 'number' &&
+        isFinite(bRule.min) && isFinite(bRule.max) && bRule.min >= 0 && bRule.max >= bRule.min) {
+        base = { min: Math.round(bRule.min), max: Math.round(bRule.max), tip: `${brand}规则` };
+        sourceTag = base.tip;
+      }
+    }
+  }
+  let minD: number = Math.max(0, Math.min(60, Math.round(base.min)));
+  let maxD: number = Math.max(minD, Math.min(365, Math.round(base.max)));
+  if (b.restMinDays !== undefined && typeof b.restMinDays === 'number' && isFinite(b.restMinDays) && b.restMinDays >= 0) {
+    minD = Math.max(0, Math.min(60, Math.round(b.restMinDays)));
+    sourceTag = '单豆自定义';
+  }
+  if (b.restMaxDays !== undefined && typeof b.restMaxDays === 'number' && isFinite(b.restMaxDays) && b.restMaxDays >= 0) {
+    maxD = Math.max(0, Math.min(365, Math.round(b.restMaxDays)));
+    sourceTag = '单豆自定义';
+  }
+  if (maxD < minD) {
+    maxD = minD;
+  }
+  const mode: string = b.storageMode === '冷藏' || b.storageMode === '冷冻' ? b.storageMode : '常温';
+  if (mode !== '常温') {
+    const extra: number = b.storageExtraDays !== undefined && typeof b.storageExtraDays === 'number' &&
+      isFinite(b.storageExtraDays) && b.storageExtraDays >= 0
+      ? Math.min(365, Math.round(b.storageExtraDays))
+      : defaultStorageExtraDays(mode);
+    if (extra > 0) {
+      maxD += extra;
+      sourceTag = `${sourceTag} · ${mode}+${extra}天`;
+    } else {
+      sourceTag = `${sourceTag} · ${mode}`;
+    }
+  }
+  return { min: minD, max: maxD, tip: sourceTag };
 }
 
 export function fmtN(g: number): string {
@@ -901,13 +984,17 @@ export function parseOliwareProfilesJson(rawJson: string): OliwareProfileItem[] 
           const tgtRaw: number = Number(tuple[0]);
           const durRaw: number = Number(tuple[1]);
           const rampRaw: number = tuple.length >= 3 ? Number(tuple[2]) : 0;
+          const condRaw: number = tuple.length >= 4 ? Number(tuple[3]) : 0;
+          const cvalRaw: number = tuple.length >= 5 ? Number(tuple[4]) : 0;
           if (!isFinite(tgtRaw) || !isFinite(durRaw)) {
             continue;
           }
           steps.push({
             target: Math.max(0, Math.round(tgtRaw) / 10),
             durSec: Math.max(0, Math.round(durRaw)),
-            rampSec: isFinite(rampRaw) ? Math.max(0, Math.round(rampRaw)) : 0
+            rampSec: isFinite(rampRaw) ? Math.max(0, Math.round(rampRaw)) : 0,
+            cond: isFinite(condRaw) && condRaw >= 0 && condRaw <= 3 ? Math.round(condRaw) : 0,
+            cval: isFinite(cvalRaw) && cvalRaw >= 0 ? Math.round(cvalRaw) : 0
           });
         }
       }
@@ -941,6 +1028,35 @@ export interface MachineProfileAutoFill {
   segs: Seg[];
 }
 
+interface StepExitMeta {
+  until: string;
+  trig: string;
+}
+
+function resolveStepExit(st: OliwareProfileStep, targetWeight: number, isLast: boolean, isSingleStep: boolean): StepExitMeta {
+  const cond: number = st.cond !== undefined ? st.cond : 0;
+  const cval: number = st.cval !== undefined ? st.cval : 0;
+  if (cond === 1 && cval > 0) {
+    return { until: `${fmtProfileNum(cval)} g`, trig: '到液量' };
+  }
+  if (cond === 2 && cval > 0) {
+    return { until: `${fmtProfileNum(cval / 10)} bar`, trig: '到压力' };
+  }
+  if (cond === 3 && cval > 0) {
+    return { until: `${fmtProfileNum(cval / 10)} ml/s`, trig: '到流速' };
+  }
+  if (isSingleStep && targetWeight > 0) {
+    return { until: `${fmtProfileNum(targetWeight)} ml`, trig: '到液量' };
+  }
+  if (st.durSec > 0) {
+    return { until: `${st.durSec} s`, trig: '到时间' };
+  }
+  if (isLast && targetWeight > 0) {
+    return { until: `${fmtProfileNum(targetWeight)} ml`, trig: '到液量' };
+  }
+  return { until: '', trig: '手动切换' };
+}
+
 /** 将机内方案（GET /api/profiles 条目）映射为「记一杯」表单自动填充参数。 */
 export function mapMachineProfileToParams(p: OliwareProfileItem): MachineProfileAutoFill {
   const isFlow: boolean = p.mode === 1;
@@ -962,27 +1078,16 @@ export function mapMachineProfileToParams(p: OliwareProfileItem): MachineProfile
       }
       const valStr: string = fmtProfileNum(st.target);
       const isLast: boolean = i === steps.length - 1;
-      let until: string = '';
-      let trig: string = '手动切换';
-      if (st.durSec > 0) {
-        until = `${st.durSec} s`;
-        trig = '到时间';
-      } else if (isLast && p.targetWeight > 0) {
-        until = `${fmtProfileNum(p.targetWeight)} ml`;
-        trig = '到液量';
-      }
-      segs.push(seg(isFlow ? '' : valStr, isFlow ? valStr : '', until, trig));
+      const exitMeta: StepExitMeta = resolveStepExit(st, p.targetWeight, isLast, false);
+      segs.push(seg(isFlow ? '' : valStr, isFlow ? valStr : '', exitMeta.until, exitMeta.trig));
     }
     pressure = maxTgt > 0 ? fmtProfileNum(maxTgt) : '';
   } else if (steps.length === 1) {
     mode = isFlow ? '恒流' : '恒压';
     const valStr: string = fmtProfileNum(steps[0].target);
     pressure = steps[0].target > 0 ? valStr : '';
-    const until: string = p.targetWeight > 0
-      ? `${fmtProfileNum(p.targetWeight)} ml`
-      : (steps[0].durSec > 0 ? `${steps[0].durSec} s` : '');
-    const trig: string = p.targetWeight > 0 ? '到液量' : (steps[0].durSec > 0 ? '到时间' : '手动切换');
-    segs.push(seg(isFlow ? '' : valStr, isFlow ? valStr : '', until, trig));
+    const exitMeta: StepExitMeta = resolveStepExit(steps[0], p.targetWeight, true, true);
+    segs.push(seg(isFlow ? '' : valStr, isFlow ? valStr : '', exitMeta.until, exitMeta.trig));
   } else if (isManual) {
     mode = isFlow ? '变流' : '变压';
     opMode = '手动实时';
@@ -1329,6 +1434,18 @@ export function normalizeDoc(raw: AppDoc): AppDoc {
     nb.cardStyle = b.cardStyle || '纯色';
     nb.defaultProfile = typeof b.defaultProfile === 'string' && b.defaultProfile.trim() !== ''
       ? b.defaultProfile.trim() : undefined;
+    nb.storageMode = b.storageMode === '常温' || b.storageMode === '冷藏' || b.storageMode === '冷冻'
+      ? b.storageMode : undefined;
+    nb.storageExtraDays = (nb.storageMode === '冷藏' || nb.storageMode === '冷冻') &&
+      typeof b.storageExtraDays === 'number' && isFinite(b.storageExtraDays) && b.storageExtraDays >= 0
+      ? Math.min(365, Math.round(b.storageExtraDays)) : undefined;
+    nb.restMinDays = typeof b.restMinDays === 'number' && isFinite(b.restMinDays) && b.restMinDays >= 0
+      ? Math.min(60, Math.round(b.restMinDays)) : undefined;
+    nb.restMaxDays = typeof b.restMaxDays === 'number' && isFinite(b.restMaxDays) && b.restMaxDays >= 0
+      ? Math.min(365, Math.round(b.restMaxDays)) : undefined;
+    if (nb.restMinDays !== undefined && nb.restMaxDays !== undefined && nb.restMaxDays < nb.restMinDays) {
+      nb.restMaxDays = nb.restMinDays;
+    }
     nb.batches = normalizeBatches(b.batches);
     nb.updatedAt = b.updatedAt || 0;
     return nb;
@@ -1916,8 +2033,21 @@ export interface CurveDerivedPoint {
   ms: number;
   /** 平滑液流速度（g/s），无蓝牙秤数据时为 -1 */
   liquidFlow: number;
-  /** 粉饼阻力 P/F^2（bar·s^2/ml^2，封顶 15），无效段为 -1 */
+  /** 顺应性质量平衡粉饼有效流量 Q_puck（ml/s） */
+  puckFlow: number;
+  /** 粉饼阻力 sqrt(P)/Q_puck（s·sqrt(bar)/ml，封顶 25），无效段为 -1 */
   resistance: number;
+}
+
+export interface CurvePhaseStat {
+  name: string;
+  durS: number;
+  avgP: number;
+  avgF: number;
+  dW: number | null;
+  avgT: number | null;
+  tSpan: number | null;
+  avgR: number | null;
 }
 
 export interface CurveAnalytics {
@@ -1936,8 +2066,8 @@ export interface CurveAnalytics {
 /**
  * 咖啡师进阶曲线分析（纯计算，零副作用）：
  * 1) 对蓝牙秤重量做 1.0s 滑动窗口最小二乘斜率 + EMA 平滑，得到抗抖动的实时液流速度（g/s）与首滴时间；
- * 2) 在有效出液段（P >= 1.0 bar 且 F >= 0.4）计算粉饼阻力 R = P / F^2（封顶 15）；
- * 3) 在主萃取段检测压力未主动下调前提下的阻力断崖骤降（>=38%），标记疑似通道效应。
+ * 2) 按 GaggiMate-Primus 顺应性质量平衡模型计算粉饼有效流量 Q_puck 与阻力 sqrt(P)/Q_puck（封顶 25）；
+ * 3) 在主萃取段检测压力未主动下调前提下的阻力骤降（跌破峰值 75%），标记疑似通道效应。
  */
 export function analyzeScreenProfile(profile: ScreenProfile): CurveAnalytics {
   const samples: ScreenSample[] = profile.samples || [];
@@ -2034,15 +2164,14 @@ export function analyzeScreenProfile(profile: ScreenProfile): CurveAnalytics {
     }
   }
 
-  // 3) 泵流速轻度平滑（用于无秤或未出液时的阻力回退）
-  const smoothPumpF: number[] = [];
-  let emaPf: number = samples[0].flow || 0;
-  for (let i: number = 0; i < n; i++) {
-    emaPf = 0.35 * (samples[i].flow || 0) + 0.65 * emaPf;
-    smoothPumpF.push(emaPf);
-  }
-
-  // 4) 粉饼阻力 R = P / F^2（有效出液段 P >= 1.0 bar 且 F >= 0.4，封顶 15）
+  // 3) GaggiMate-Primus 顺应性质量平衡粉饼流量与阻力模型（C0 = 0.85 mL）
+  //    Q_puck = clamp(Q_pump - (0.85 / max(0.5, P)) * dP/dt, 0, 20)
+  //    R_puck = min(25, sqrt(P) / Q_puck)
+  let prevMs: number = -1;
+  let prevP: number = samples[0].pressure || 0;
+  let dPdt: number = 0;
+  let qPuck: number = samples[0].flow || 0;
+  let rEma: number = 0;
   let hasResistance: boolean = false;
   let peakLf: number = 0;
   let sumLf: number = 0;
@@ -2052,6 +2181,8 @@ export function analyzeScreenProfile(profile: ScreenProfile): CurveAnalytics {
   for (let i: number = 0; i < n; i++) {
     const s: ScreenSample = samples[i];
     const lf: number = smoothLf[i];
+    const curP: number = s.pressure || 0;
+    const curF: number = s.flow || 0;
     if (lf >= 0) {
       if (lf > peakLf) {
         peakLf = lf;
@@ -2061,23 +2192,55 @@ export function analyzeScreenProfile(profile: ScreenProfile): CurveAnalytics {
         cntLf += 1;
       }
     }
-    const useLiquid: boolean = hasWeight && firstDripMs >= 0 && s.ms >= firstDripMs && lf >= 0.4;
-    const fEff: number = useLiquid ? lf : smoothPumpF[i];
-    const inMainBrew: boolean = s.state === 2 || (firstDripMs >= 0 && s.ms >= firstDripMs) || (s.state === undefined && s.ms >= 3000);
+    const valveOpen: boolean = s.state !== 3 && (s.state === 1 || s.state === 2 || curP > 0.2 || curF > 0.1);
+    if (valveOpen) {
+      if (prevMs < 0 || s.ms <= prevMs || (s.ms - prevMs) > 1000) {
+        prevP = curP;
+        dPdt = 0;
+        qPuck = curF;
+        prevMs = s.ms;
+      } else {
+        const dtS: number = (s.ms - prevMs) / 1000;
+        if (dtS >= 0.04) {
+          const rawDp: number = Math.max(-15, Math.min(15, (curP - prevP) / dtS));
+          const alphaDp: number = dtS / (0.25 + dtS);
+          dPdt += alphaDp * (rawDp - dPdt);
+          prevP = curP;
+          prevMs = s.ms;
+          const cEff: number = 0.85 / Math.max(0.5, curP);
+          const rawQ: number = Math.max(0, Math.min(20, curF - cEff * dPdt));
+          const alphaQ: number = dtS / (0.35 + dtS);
+          qPuck += alphaQ * (rawQ - qPuck);
+          if ((qPuck < 0.02 && curF < 0.02 && Math.abs(dPdt) < 0.1) || (curF < 0.05 && dPdt < -0.5)) {
+            qPuck = 0;
+          }
+        }
+      }
+    } else {
+      qPuck = 0;
+      dPdt = 0;
+      prevP = curP;
+      prevMs = -1;
+    }
     let rVal: number = -1;
-    if (inMainBrew && s.pressure >= 1.0 && fEff >= 0.4) {
-      rVal = Math.min(15.0, Math.round((s.pressure / (fEff * fEff)) * 100) / 100);
+    if (valveOpen && curP > 0.8 && curF > 0.05 && qPuck > 0.15) {
+      const rawR: number = Math.min(25.0, Math.sqrt(curP) / qPuck);
+      rEma = rEma <= 0.01 ? rawR : (0.75 * rEma + 0.25 * rawR);
+      rVal = Math.round(rEma * 100) / 100;
       hasResistance = true;
+    } else if (!valveOpen || curP <= 0.5) {
+      rEma = 0;
     }
     resArr.push(rVal);
     outPoints.push({
       ms: s.ms,
       liquidFlow: lf,
+      puckFlow: Math.round(qPuck * 100) / 100,
       resistance: rVal
     });
   }
 
-  // 5) 疑似通道效应检测：跳过首滴后 2.5s 建流稳定期，主萃取段压力未主动下调（>85%），但阻力在 1.5–2.5s 内骤降 >= 38%
+  // 4) 疑似通道效应检测：跳过首滴后 2.5s 建流稳定期，主萃取段压力未主动下调（>=85%），但阻力在 1.2–2.6s 内跌破峰值 75%
   let channelingMs: number = -1;
   let channelingR: number = 0;
   const stableStartMs: number = firstDripMs >= 0 ? (firstDripMs + 2500) : 5000;
@@ -2102,9 +2265,9 @@ export function analyzeScreenProfile(profile: ScreenProfile): CurveAnalytics {
       if (dt > 2600) {
         break;
       }
-      const prevR: number = resArr[j];
-      const prevP: number = samples[j].pressure;
-      if (prevR >= 1.5 && prevP >= 2.0 && curP >= prevP * 0.85 && curR <= prevR * 0.62) {
+      const pR: number = resArr[j];
+      const pP: number = samples[j].pressure;
+      if (pR >= 1.2 && pP >= 2.0 && curP >= pP * 0.85 && curR <= pR * 0.75) {
         channelingMs = curMs;
         channelingR = curR;
         break;
@@ -2137,6 +2300,7 @@ export interface ParsedOliwareShot {
   peakBar: number;
   profile: ScreenProfile;
   sourceFile?: string;
+  shotTs?: number;
 }
 
 function readU16LE(b: Uint8Array, off: number): number {
@@ -2152,18 +2316,137 @@ function readU32LE(b: Uint8Array, off: number): number {
   return (b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)) >>> 0;
 }
 
-function decodeAsciiName(b: Uint8Array, off: number, maxLen: number): string {
+export function decodeUtf8Name(bytes: Uint8Array, off: number, maxLen: number): string {
+  let end: number = off;
+  const limit: number = Math.min(bytes.length, off + maxLen);
+  while (end < limit && bytes[end] !== 0) {
+    end++;
+  }
   let out: string = '';
-  for (let i: number = 0; i < maxLen && off + i < b.length; i++) {
-    const ch: number = b[off + i];
-    if (ch === 0) {
-      break;
-    }
-    if (ch >= 0x20 && ch < 0x7f) {
-      out += String.fromCharCode(ch);
+  let i: number = off;
+  while (i < end) {
+    const b0: number = bytes[i++];
+    if (b0 < 0x80) {
+      if (b0 >= 32) {
+        out += String.fromCharCode(b0);
+      }
+    } else if ((b0 & 0xe0) === 0xc0 && i < end && (bytes[i] & 0xc0) === 0x80) {
+      const b1: number = bytes[i++];
+      const cp: number = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp >= 0x80) {
+        out += String.fromCharCode(cp);
+      }
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < end && (bytes[i] & 0xc0) === 0x80 && (bytes[i + 1] & 0xc0) === 0x80) {
+      const b1: number = bytes[i++];
+      const b2: number = bytes[i++];
+      const cp: number = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp >= 0x800) {
+        out += String.fromCharCode(cp);
+      }
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < end && (bytes[i] & 0xc0) === 0x80 && (bytes[i + 1] & 0xc0) === 0x80 && (bytes[i + 2] & 0xc0) === 0x80) {
+      const b1: number = bytes[i++];
+      const b2: number = bytes[i++];
+      const b3: number = bytes[i++];
+      const cp: number = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000;
+      if (cp >= 0 && cp <= 0xfffff) {
+        out += String.fromCharCode(0xd800 | (cp >> 10), 0xdc00 | (cp & 0x3ff));
+      }
     }
   }
   return out.trim();
+}
+
+export function analyzeScreenPhases(profile: ScreenProfile | undefined, stats?: CurveAnalytics): CurvePhaseStat[] {
+  if (!profile || !profile.samples || profile.samples.length < 4) {
+    return [];
+  }
+  const samples: ScreenSample[] = profile.samples;
+  const n: number = samples.length;
+  const pts: CurveDerivedPoint[] = stats ? stats.points : [];
+  const totalMs: number = samples[n - 1].ms;
+  const preMs: number = profile.preinfSec !== undefined && profile.preinfSec > 0 ? Math.round(profile.preinfSec * 1000) : 0;
+  let peakP: number = 0;
+  for (let i: number = 0; i < n; i++) {
+    if ((samples[i].pressure || 0) > peakP) {
+      peakP = samples[i].pressure || 0;
+    }
+  }
+  let rampEndMs: number = preMs;
+  if (peakP >= 2.5) {
+    const thr: number = peakP * 0.85;
+    for (let i: number = 0; i < n; i++) {
+      if (samples[i].ms >= preMs && (samples[i].pressure || 0) >= thr) {
+        rampEndMs = samples[i].ms;
+        break;
+      }
+    }
+  }
+  const postStart: number = Math.max(preMs, rampEndMs);
+  const postDur: number = Math.max(0, totalMs - postStart);
+  const tailStart: number = postStart + Math.round(postDur * 0.7);
+  const names: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  if (preMs > 300) { names.push('预浸段'); starts.push(0); ends.push(preMs); }
+  if (rampEndMs - preMs > 400) { names.push('升压段'); starts.push(preMs); ends.push(rampEndMs); }
+  if (tailStart - postStart > 500) { names.push('主萃段'); starts.push(postStart); ends.push(tailStart); }
+  if (totalMs - tailStart > 500) { names.push('尾段'); starts.push(tailStart); ends.push(totalMs + 1); }
+  if (names.length === 0) { names.push('全程'); starts.push(0); ends.push(totalMs + 1); }
+  const out: CurvePhaseStat[] = [];
+  for (let k: number = 0; k < names.length; k++) {
+    const idxs: number[] = [];
+    for (let i: number = 0; i < n; i++) {
+      if (samples[i].ms >= starts[k] && samples[i].ms < ends[k]) {
+        idxs.push(i);
+      }
+    }
+    if (idxs.length < 2) {
+      continue;
+    }
+    let sP: number = 0;
+    let sF: number = 0;
+    let sR: number = 0;
+    let cR: number = 0;
+    let sT: number = 0;
+    let cT: number = 0;
+    let tMin: number = 999;
+    let tMax: number = -999;
+    let wA: number | null = null;
+    let wB: number | null = null;
+    for (let m: number = 0; m < idxs.length; m++) {
+      const idx: number = idxs[m];
+      const s: ScreenSample = samples[idx];
+      const dp: CurveDerivedPoint | undefined = pts[idx];
+      sP += s.pressure || 0;
+      sF += s.flow || 0;
+      if (dp !== undefined && dp.resistance >= 0) {
+        sR += dp.resistance;
+        cR++;
+      }
+      if (s.groupTemp !== undefined && s.groupTemp >= 50 && s.groupTemp <= 120) {
+        sT += s.groupTemp;
+        cT++;
+        if (s.groupTemp < tMin) tMin = s.groupTemp;
+        if (s.groupTemp > tMax) tMax = s.groupTemp;
+      }
+      if (s.weight !== undefined) {
+        if (wA === null) wA = s.weight;
+        wB = s.weight;
+      }
+    }
+    const durS: number = Math.max(0.1, (samples[idxs[idxs.length - 1]].ms - samples[idxs[0]].ms) / 1000);
+    out.push({
+      name: names[k],
+      durS: Math.round(durS * 10) / 10,
+      avgP: Math.round((sP / idxs.length) * 10) / 10,
+      avgF: Math.round((sF / idxs.length) * 100) / 100,
+      dW: (wA !== null && wB !== null) ? Math.max(0, Math.round((wB - wA) * 10) / 10) : null,
+      avgT: cT > 0 ? Math.round((sT / cT) * 10) / 10 : null,
+      tSpan: cT > 0 ? Math.round((tMax - tMin) * 10) / 10 : null,
+      avgR: cR > 0 ? Math.round((sR / cR) * 100) / 100 : null
+    });
+  }
+  return out;
 }
 
 /**
@@ -2197,7 +2480,7 @@ export function parseOliwareShotBin(bytes: Uint8Array): ParsedOliwareShot | null
   if (traceCount < 2 || traceOff + traceCount * 10 > bytes.length) {
     return null;
   }
-  const profileName: string = decodeAsciiName(bytes, 40, 24) || `机内记录 #${shotNo}`;
+  const profileName: string = decodeUtf8Name(bytes, 40, 24) || `机内记录 #${shotNo}`;
   const samples: ScreenSample[] = [];
   let pMax: number = 0;
   let fMax: number = 0;
@@ -2323,7 +2606,10 @@ export function buildMachineProfilePlan(p: OliwareProfileItem | null | undefined
 
   for (let i: number = 0; i < p.steps.length; i++) {
     const st: OliwareProfileStep = p.steps[i];
-    const durSec: number = st.durSec > 0 ? st.durSec : 15;
+    const cond: number = st.cond !== undefined ? st.cond : 0;
+    const cval: number = st.cval !== undefined ? st.cval : 0;
+    const estDur: number = (cond === 1 && cval > 0) ? Math.max(5, Math.min(45, Math.round(cval / 1.8))) : 15;
+    const durSec: number = st.durSec > 0 ? st.durSec : estDur;
     const rampSec: number = st.rampSec > 0 ? Math.min(st.rampSec, durSec) : 0;
     const tgt: number = Math.max(0, st.target);
     if (points.length === 0) {
@@ -2582,6 +2868,16 @@ export function buildAiBrewPrompt(bean: Bean | null, shot: Shot, sameBeanShots: 
       ptStrs.push(`${tSec}s:${s.pressure.toFixed(1)}bar/${s.flow.toFixed(1)}ml${wPart}${rPart}`);
     }
     lines.push(`- 关键节点：${ptStrs.join(' → ')}`);
+    const phases: CurvePhaseStat[] = analyzeScreenPhases(sp, cs);
+    if (phases.length > 0) {
+      const phStrs: string[] = phases.map((p: CurvePhaseStat): string => {
+        const wPart: string = p.dW !== null ? `/出液${p.dW}g` : '';
+        const rPart: string = p.avgR !== null ? `/均阻${p.avgR}` : '';
+        const tPart: string = p.avgT !== null ? `/${p.avgT}℃` : '';
+        return `${p.name}(${p.durS}s: 均压${p.avgP}bar/均流${p.avgF}ml${wPart}${rPart}${tPart})`;
+      });
+      lines.push(`- 分阶段汇总：${phStrs.join('；')}`);
+    }
   }
 
   lines.push('');

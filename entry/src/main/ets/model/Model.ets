@@ -93,9 +93,24 @@ export interface Bean {
   cardStyle?: string;
   /** 默认关联的咖啡机萃取方案名（原始机内名），选豆时自动带入并尝试切机 */
   defaultProfile?: string;
+  /** 保存方式：常温 | 冷藏 | 冷冻（影响赏味期延长天数） */
+  storageMode?: string;
+  /** 保存方式自定义延长天数（可选，未填时常温0 / 冷藏+14 / 冷冻+90） */
+  storageExtraDays?: number;
+  /** 单支豆自定义养豆起始天数（覆盖烘焙商/烘焙度规则） */
+  restMinDays?: number;
+  /** 单支豆自定义最佳赏味截止天数（覆盖烘焙商/烘焙度规则） */
+  restMaxDays?: number;
   /** 同款复购历史批次（可选；仅在登记复购后存在，旧档案无此字段）。 */
   batches?: BeanBatch[];
 }
+
+export interface RestRuleItem {
+  min: number;
+  max: number;
+}
+
+export const STORAGE_MODES: string[] = ['常温', '冷藏', '冷冻'];
 
 /** 豆仓卡片底色：低饱和、深色字都能看清。 */
 export const BEAN_COLORS: string[] = [
@@ -171,7 +186,7 @@ export interface ScreenProfile {
   extractedAt: string;
 }
 
-/** 咖啡机方案的单个分段步骤（来自 GET /api/profiles 的 c: [[tgt_x10, dur_s, ramp_s], ...]）。 */
+/** 咖啡机方案的单个分段步骤（来自 GET /api/profiles 的 c: [[tgt_x10, dur_s, ramp_s, cond, cval], ...]）。 */
 export interface OliwareProfileStep {
   /** 目标压力（bar）或目标流速（ml/s），已从 tgt_x10 / 10 还原 */
   target: number;
@@ -179,6 +194,10 @@ export interface OliwareProfileStep {
   durSec: number;
   /** 缓升秒数 */
   rampSec: number;
+  /** 退出条件：0=按时间，1=按重量(g)，2=按压力(×10 bar)，3=按流量(×10 ml/s) */
+  cond?: number;
+  /** 退出条件阈值原始值 */
+  cval?: number;
 }
 
 /** 咖啡机内萃取方案定义（来自 GET /api/profiles）。 */

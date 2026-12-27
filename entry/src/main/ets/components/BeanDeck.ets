@@ -2,13 +2,14 @@
  * 豆仓集合视图组件：支持「扇形 / 卡堆」跟手翻牌与「列表」两种模式。
  * 手势位移（deckDX / deckDY / deckFade）状态完全隔离在本组件内，拖动时 60/120fps 局部刷新。
  */
-import { curves } from '@kit.ArkUI';
-import { Bean, Theme, themeOf } from '../model/Model';
+import { curves, promptAction } from '@kit.ArkUI';
+import { Bean, RestRuleItem, Theme, themeOf } from '../model/Model';
 import { batchCountOf, daysSince, num, starStr, Usage } from '../model/Logic';
 import {
   beanBadgeTextOf, beanCardMetaOf, beanDeckStockOf, beanInkOf, beanLeftPctOf,
-  beanOriginLineOf, beanStatusTextOf, beanStockShortOf, beanSubInkOf, beanToneOf
+  beanOriginLineOf, beanStatusTextOfBean, beanStockShortOf, beanSubInkOf, beanToneOf
 } from '../model/BeanDraft';
+import { LabelPrintSheet } from './LabelPrintSheet';
 
 @Extend(Text)
 function tinyText(muted: string) {
@@ -22,6 +23,8 @@ export struct BeanDeck {
   @Prop @Watch('onBeansChanged') beans: Bean[] = [];
   @Prop beanView: string = 'card';
   @Prop themeName: string = 'obsidian';
+  @Prop restRules: Record<string, RestRuleItem> = {};
+  @Prop profileAliases: Record<string, string> = {};
   @Link deckScrollLock: boolean;
   getUsage: (b: Bean) => Usage = (): Usage => {
     return { pg: 0, pp: 0, used: 0, left: 0, calib: false, calibAt: '', after: 0 };
@@ -37,6 +40,8 @@ export struct BeanDeck {
   @State deckDY: number = 0;
   @State deckFade: number = 1;
   @State beanActionsId: string = '';
+  @State printBean: Bean | null = null;
+  @State printOpen: boolean = false;
 
   private deckSX: number = 0;
   private deckSY: number = 0;
@@ -301,10 +306,37 @@ export struct BeanDeck {
   }
 
   @Builder
+  labelPrintSheetBuilder() {
+    LabelPrintSheet({
+      themeName: this.themeName,
+      bean: this.printBean,
+      profileAliases: this.profileAliases,
+      onClose: () => { this.printOpen = false; },
+      onToast: (msg: string) => {
+        try {
+          promptAction.showToast({ message: msg, duration: 2200 });
+        } catch (_e) {
+          // ignore
+        }
+      }
+    })
+  }
+
+  @Builder
   beanActionsRow(b: Bean) {
-    Row({ space: 6 }) {
+    Row({ space: 5 }) {
+      Text('打印标签')
+        .fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+        .backgroundColor(this.t().soft).borderRadius(10)
+        .height(44).layoutWeight(1).textAlign(TextAlign.Center)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .onClick(() => {
+          this.beanActionsId = '';
+          this.printBean = b;
+          this.printOpen = true;
+        })
       Text('复购新批')
-        .fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+        .fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
         .backgroundColor(this.t().soft).borderRadius(10)
         .height(44).layoutWeight(1).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -313,7 +345,7 @@ export struct BeanDeck {
           this.onRepurchaseBean(b);
         })
       Text('编辑档案')
-        .fontSize(11.5).fontColor(this.t().ink)
+        .fontSize(11).fontColor(this.t().ink)
         .backgroundColor(this.t().soft).borderRadius(10)
         .height(44).layoutWeight(1).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -322,7 +354,7 @@ export struct BeanDeck {
           this.onEditBean(b);
         })
       Text('实际剩余')
-        .fontSize(11.5).fontColor(this.t().ink)
+        .fontSize(11).fontColor(this.t().ink)
         .backgroundColor(this.t().soft).borderRadius(10)
         .height(44).layoutWeight(1).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -331,9 +363,9 @@ export struct BeanDeck {
           this.onCalibrateBean(b);
         })
       Text('删除')
-        .fontSize(11.5).fontColor(this.t().danger)
+        .fontSize(11).fontColor(this.t().danger)
         .backgroundColor(this.t().soft).borderRadius(10)
-        .height(44).layoutWeight(0.8).textAlign(TextAlign.Center)
+        .height(44).layoutWeight(0.75).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .onClick(() => {
           this.beanActionsId = '';
@@ -441,7 +473,7 @@ export struct BeanDeck {
           }
           .layoutWeight(1).alignItems(HorizontalAlign.Start)
 
-          Text(beanBadgeTextOf(b))
+          Text(beanBadgeTextOf(b, this.restRules))
             .fontSize(11).fontColor(beanInkOf(b))
             .backgroundColor('#3DFFFFFF')
             .borderRadius(11)
@@ -488,7 +520,7 @@ export struct BeanDeck {
               .borderRadius(10).padding({ left: 7, right: 7, top: 3, bottom: 3 })
           }
           Blank()
-          Text(`第 ${daysSince(b.roastDate)} 天 · ${beanStatusTextOf(b.roast, b.roastDate)}`)
+          Text(`第 ${daysSince(b.roastDate)} 天 · ${beanStatusTextOfBean(b, this.restRules)}`)
             .fontSize(11).fontColor(beanSubInkOf(b))
         }
         .width('100%').margin({ top: 8 })
@@ -625,7 +657,7 @@ export struct BeanDeck {
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
 
           Row({ space: 5 }) {
-            Text(beanBadgeTextOf(b))
+            Text(beanBadgeTextOf(b, this.restRules))
               .fontSize(10).fontColor(this.t().muted)
               .border({ width: 1, color: this.t().line, radius: 6 })
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
@@ -732,5 +764,11 @@ export struct BeanDeck {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .bindSheet($$this.printOpen, this.labelPrintSheetBuilder(), {
+      height: SheetSize.LARGE,
+      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
+      dragBar: true,
+      backgroundColor: this.t().bg
+    })
   }
 }

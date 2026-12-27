@@ -4,9 +4,9 @@
  */
 import { ScanResult } from '../data/BeanScan';
 import {
-  Bean, BEAN_COLORS, BEAN_LIFE_STATUSES, COUNTRIES, DEFAULT_BASE, PROCESSES, ROASTS, Snapshot
+  Bean, BEAN_COLORS, BEAN_LIFE_STATUSES, COUNTRIES, DEFAULT_BASE, PROCESSES, RestRuleItem, ROASTS, Snapshot, STORAGE_MODES
 } from './Model';
-import { copySnapshot, daysSince, fmtN, normalizeBatches, num, restWindow, syncActiveBatchFromBean, todayIso, Usage, uuid } from './Logic';
+import { copySnapshot, daysSince, effectiveRestWindow, fmtN, normalizeBatches, num, restWindow, syncActiveBatchFromBean, todayIso, Usage, uuid } from './Logic';
 
 export interface BeanDraft {
   /** 空串表示新建，非空表示正在编辑的豆子 ID */
@@ -40,6 +40,10 @@ export interface BeanDraft {
   time: string;
   mode: string;
   defaultProfile: string;
+  storageMode: string;
+  storageExtra: string;
+  restMin: string;
+  restMax: string;
 }
 
 export interface ScanApplyOutcome {
@@ -78,7 +82,11 @@ export function newBeanDraft(hasExistingBeans: boolean): BeanDraft {
     grind: DEFAULT_BASE.grind,
     time: DEFAULT_BASE.time,
     mode: DEFAULT_BASE.mode,
-    defaultProfile: ''
+    defaultProfile: '',
+    storageMode: '常温',
+    storageExtra: '',
+    restMin: '',
+    restMax: ''
   };
 }
 
@@ -113,7 +121,11 @@ export function editBeanDraft(b: Bean): BeanDraft {
     grind: b.baseline.grind,
     time: b.baseline.time,
     mode: b.baseline.mode,
-    defaultProfile: b.defaultProfile || ''
+    defaultProfile: b.defaultProfile || '',
+    storageMode: b.storageMode || '常温',
+    storageExtra: b.storageExtraDays !== undefined ? `${b.storageExtraDays}` : '',
+    restMin: b.restMinDays !== undefined ? `${b.restMinDays}` : '',
+    restMax: b.restMaxDays !== undefined ? `${b.restMaxDays}` : ''
   };
 }
 
@@ -148,7 +160,11 @@ export function cloneBeanDraft(d: BeanDraft): BeanDraft {
     grind: d.grind,
     time: d.time,
     mode: d.mode,
-    defaultProfile: d.defaultProfile
+    defaultProfile: d.defaultProfile,
+    storageMode: d.storageMode,
+    storageExtra: d.storageExtra,
+    restMin: d.restMin,
+    restMax: d.restMax
   };
 }
 
@@ -170,6 +186,9 @@ export function draftOptions(key: string, modes: string[]): string[] {
   }
   if (key === 'life') {
     return ['不设', ...BEAN_LIFE_STATUSES];
+  }
+  if (key === 'storageMode') {
+    return STORAGE_MODES;
   }
   return [];
 }
@@ -196,6 +215,10 @@ export function draftGetField(d: BeanDraft, key: string): string {
   if (key === 'time') { return d.time; }
   if (key === 'mode') { return d.mode; }
   if (key === 'defaultProfile') { return d.defaultProfile; }
+  if (key === 'storageMode') { return d.storageMode || '常温'; }
+  if (key === 'storageExtra') { return d.storageExtra; }
+  if (key === 'restMin') { return d.restMin; }
+  if (key === 'restMax') { return d.restMax; }
   if (key === 'from') { return d.from === 'copy' ? '沿用当前豆的基线' : '用通用默认基线'; }
   return '';
 }
@@ -223,8 +246,43 @@ export function draftSetField(d0: BeanDraft, key: string, v: string): BeanDraft 
   else if (key === 'time') { d.time = v; }
   else if (key === 'mode') { d.mode = v; }
   else if (key === 'defaultProfile') { d.defaultProfile = v; }
+  else if (key === 'storageMode') {
+    d.storageMode = v || '常温';
+    if (d.storageMode === '常温') {
+      d.storageExtra = '';
+    }
+  }
+  else if (key === 'storageExtra') { d.storageExtra = v; }
+  else if (key === 'restMin') { d.restMin = v; }
+  else if (key === 'restMax') { d.restMax = v; }
   else if (key === 'from') { d.from = v.indexOf('沿用') === 0 ? 'copy' : 'default'; }
   return d;
+}
+
+function applyStorageAndRestFields(d: BeanDraft, target: Bean): void {
+  const mode: string = d.storageMode === '冷藏' || d.storageMode === '冷冻' ? d.storageMode : '常温';
+  target.storageMode = mode !== '常温' ? mode : undefined;
+  if (mode !== '常温' && d.storageExtra.trim() !== '') {
+    const n: number = Number(d.storageExtra);
+    target.storageExtraDays = isFinite(n) && n >= 0 ? Math.min(365, Math.round(n)) : undefined;
+  } else {
+    target.storageExtraDays = undefined;
+  }
+  if (d.restMin.trim() !== '') {
+    const n: number = Number(d.restMin);
+    target.restMinDays = isFinite(n) && n >= 0 ? Math.min(60, Math.round(n)) : undefined;
+  } else {
+    target.restMinDays = undefined;
+  }
+  if (d.restMax.trim() !== '') {
+    const n: number = Number(d.restMax);
+    target.restMaxDays = isFinite(n) && n >= 0 ? Math.min(365, Math.round(n)) : undefined;
+  } else {
+    target.restMaxDays = undefined;
+  }
+  if (target.restMinDays !== undefined && target.restMaxDays !== undefined && target.restMaxDays < target.restMinDays) {
+    target.restMaxDays = target.restMinDays;
+  }
 }
 
 export function previewBeanFromDraft(
@@ -244,7 +302,7 @@ export function previewBeanFromDraft(
     src.time = d.time.trim();
     src.mode = d.mode;
   }
-  return {
+  const preview: Bean = {
     id: isEdit ? d.editId : 'preview-new',
     name: d.name.trim() || '咖啡豆名称',
     roast: d.roast || '中烘',
@@ -273,6 +331,8 @@ export function previewBeanFromDraft(
     cardStyle: d.style,
     defaultProfile: d.defaultProfile.trim() !== '' ? d.defaultProfile.trim() : undefined
   };
+  applyStorageAndRestFields(d, preview);
+  return preview;
 }
 
 export function buildBeanFromDraft(
@@ -320,11 +380,12 @@ export function buildBeanFromDraft(
       defaultProfile: d.defaultProfile.trim() !== '' ? d.defaultProfile.trim() : undefined,
       batches: normalizeBatches(existingBean.batches)
     };
+    applyStorageAndRestFields(d, updated);
     syncActiveBatchFromBean(updated);
     return updated;
   }
   const src: Snapshot = d.from === 'copy' && currentBean !== null ? currentBean.baseline : DEFAULT_BASE;
-  return {
+  const created: Bean = {
     id: uuid(),
     name: d.name.trim(),
     roast: d.roast,
@@ -353,6 +414,8 @@ export function buildBeanFromDraft(
     cardStyle: d.style,
     defaultProfile: d.defaultProfile.trim() !== '' ? d.defaultProfile.trim() : undefined
   };
+  applyStorageAndRestFields(d, created);
+  return created;
 }
 
 export function applyScanToDraft(d0: BeanDraft, r: ScanResult): ScanApplyOutcome {
@@ -448,8 +511,20 @@ export function beanStatusTextOf(roast: string, roastDate: string): string {
   return '已养好';
 }
 
-export function beanBadgeTextOf(b: Bean): string {
-  return b.lifeStatus !== undefined && b.lifeStatus !== '' ? b.lifeStatus : beanStatusTextOf(b.roast, b.roastDate);
+export function beanStatusTextOfBean(b: Bean, rules?: Record<string, RestRuleItem>): string {
+  const d: number = daysSince(b.roastDate || todayIso());
+  const w = effectiveRestWindow(b, rules);
+  if (d < w.min) {
+    return '养豆中';
+  }
+  if (d > w.max) {
+    return '偏老';
+  }
+  return '已养好';
+}
+
+export function beanBadgeTextOf(b: Bean, rules?: Record<string, RestRuleItem>): string {
+  return b.lifeStatus !== undefined && b.lifeStatus !== '' ? b.lifeStatus : beanStatusTextOfBean(b, rules);
 }
 
 export function beanFlavorLineOf(b: Bean): string {

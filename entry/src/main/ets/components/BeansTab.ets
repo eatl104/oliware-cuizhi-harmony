@@ -1,11 +1,13 @@
 /**
  * 「豆仓」Tab 组件：库存概览、近 7 天消耗曲线、卡片/列表豆仓、用豆统计与机型设置。
  */
+import { promptAction } from '@kit.ArkUI';
 import {
-  Bean, BEAN_LIFE_FILTERS, BeanUsageRow, StockSummary, Theme, themeOf
+  Bean, BEAN_LIFE_FILTERS, BeanUsageRow, RestRuleItem, StockSummary, Theme, themeOf
 } from '../model/Model';
 import { fmtN, presetOf, Usage } from '../model/Logic';
 import { BeanDeck } from './BeanDeck';
+import { RestCalendarSheet } from './RestCalendarSheet';
 
 @Extend(Column)
 function cardBox(bg: string, line: string) {
@@ -54,6 +56,8 @@ export struct BeansTab {
   @Prop espressoName: string = '';
   @Prop grinderName: string = '';
   @Prop modes: string[] = [];
+  @Prop restRules: Record<string, RestRuleItem> = {};
+  @Prop profileAliases: Record<string, string> = {};
 
   getUsage: (b: Bean) => Usage = (): Usage => {
     return { pg: 0, pp: 0, used: 0, left: 0, calib: false, calibAt: '', after: 0 };
@@ -67,6 +71,7 @@ export struct BeansTab {
   onChangeMachine: (espresso: string, grinder: string) => void = () => {};
   onAddMode: (mode: string) => void = () => {};
   onDeleteMode: (mode: string) => void = () => {};
+  onRestRulesChanged: (rules: Record<string, RestRuleItem>) => void = () => {};
 
   @State beanSearch: string = '';
   @State beanLifeFilter: string = '全部';
@@ -75,6 +80,7 @@ export struct BeansTab {
   @State sparkW: number = 200;
   @State deviceOpen: boolean = false;
   @State newMode: string = '';
+  @State calOpen: boolean = false;
 
   private scroller: Scroller = new Scroller();
 
@@ -127,14 +133,41 @@ export struct BeansTab {
   }
 
   @Builder
+  restCalSheetBuilder() {
+    RestCalendarSheet({
+      themeName: this.themeName,
+      beans: this.allBeans,
+      onClose: () => { this.calOpen = false; },
+      onRulesChanged: (rules: Record<string, RestRuleItem>) => this.onRestRulesChanged(rules),
+      onToast: (msg: string) => {
+        try {
+          promptAction.showToast({ message: msg, duration: 2200 });
+        } catch (_e) {
+          // ignore
+        }
+      }
+    })
+  }
+
+  @Builder
   beanHeader() {
-    Row() {
+    Row({ space: 8 }) {
       Column() {
         Text('豆仓').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         Text(`${this.allBeans.length} 支豆 · ${this.stock.packs} 包在库`)
           .tinyText(this.t().muted).margin({ top: 3 })
       }
       .layoutWeight(1).alignItems(HorizontalAlign.Start)
+
+      Text('赏味日历')
+        .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+        .height(40).padding({ left: 13, right: 13 })
+        .textAlign(TextAlign.Center)
+        .backgroundColor(this.t().card)
+        .borderRadius(20)
+        .border({ width: 1, color: this.t().line })
+        .shadow({ radius: 6, color: '#10000000', offsetY: 2 })
+        .onClick(() => { this.calOpen = true; })
 
       Text('＋')
         .fontSize(22).fontColor(this.t().ink)
@@ -470,6 +503,8 @@ export struct BeansTab {
                 beans: this.visibleBeans(),
                 beanView: this.beanView,
                 themeName: this.themeName,
+                restRules: this.restRules,
+                profileAliases: this.profileAliases,
                 deckScrollLock: $deckScrollLock,
                 getUsage: this.getUsage,
                 onEditBean: this.onEditBean,
@@ -488,6 +523,8 @@ export struct BeansTab {
             beans: this.visibleBeans(),
             beanView: this.beanView,
             themeName: this.themeName,
+            restRules: this.restRules,
+            profileAliases: this.profileAliases,
             deckScrollLock: $deckScrollLock,
             getUsage: this.getUsage,
             onEditBean: this.onEditBean,
@@ -511,5 +548,11 @@ export struct BeansTab {
     }
     .width('100%').height('100%').scrollBar(BarState.Off)
     .enableScrollInteraction(!this.deckScrollLock)
+    .bindSheet($$this.calOpen, this.restCalSheetBuilder(), {
+      height: SheetSize.LARGE,
+      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
+      dragBar: true,
+      backgroundColor: this.t().bg
+    })
   }
 }

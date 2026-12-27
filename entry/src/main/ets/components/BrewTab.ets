@@ -75,6 +75,9 @@ export struct BrewTab {
   @Prop currentBeanName: string = '';
   @Prop currentBeanRoast: string = '中烘';
   @Prop currentBeanRoastDate: string = '';
+  @Prop currentBeanRestMin: number = -1;
+  @Prop currentBeanRestMax: number = -1;
+  @Prop currentBeanRestTip: string = '';
   @Prop currentBeanImg: string = '';
   @Prop currentBeanShotCount: number = 0;
   @Prop currentBeanDefaultProfile: string = '';
@@ -1432,6 +1435,9 @@ export struct BrewTab {
         AgeProgressBar({
           roast: this.currentBeanRoast,
           roastDate: this.currentBeanRoastDate,
+          customMin: this.currentBeanRestMin,
+          customMax: this.currentBeanRestMax,
+          customTip: this.currentBeanRestTip,
           themeName: this.themeName
         })
 

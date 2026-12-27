@@ -5,9 +5,10 @@
  */
 import { vibrator } from '@kit.SensorServiceKit';
 import {
-  editOliwareProfile, fetchOliwareProfiles, OliwareClient, OliwareFrame,
+  fetchOliwareProfiles, OliwareClient, OliwareFrame,
   setOliwareSteam, switchOliwareProfile, triggerOliwareTare
 } from '../data/OliwareClient';
+import { ProfileEditorSheet } from './ProfileEditorSheet';
 import { OliwareProfileItem, ScreenProfile, ScreenSample, Theme, themeOf } from '../model/Model';
 import {
   buildMachineProfilePlan, dispProfileName, faultText, MachineProfilePlan, TargetCurvePt
@@ -74,10 +75,7 @@ export struct MachineLiveCard {
   @State steamLevel: number = 0;
   @State steamBusy: boolean = false;
   @State profileEditOpen: boolean = false;
-  @State editTemp: string = '';
-  @State editWeight: string = '';
-  @State editPre: string = '';
-  @State editBusy: boolean = false;
+  @State tarePending: boolean = false;
   @State recording: boolean = false;
   @State doseArmed: boolean = false;
   @State doseTareG: number = 0;
@@ -101,6 +99,9 @@ export struct MachineLiveCard {
   private pendingSwitchUntil: number = 0;
   private pendingSteamTarget: number = -1;
   private pendingSteamUntil: number = 0;
+  private tareTimer: number = -1;
+  private tareZeroHits: number = 0;
+  private tareAwaitingConfirm: boolean = false;
   private recSamples: ScreenSample[] = [];
   private previewSamples: ScreenSample[] = [];
   private previewStartMs: number = 0;
@@ -145,6 +146,8 @@ export struct MachineLiveCard {
       this.statusText = text;
       if (ok) {
         this.loadMachineProfiles();
+      } else {
+        this.resetTarePending();
       }
     };
     c.onFrame = (frame: OliwareFrame) => {
@@ -163,6 +166,7 @@ export struct MachineLiveCard {
       clearTimeout(this.profileReloadTimer);
       this.profileReloadTimer = -1;
     }
+    this.resetTarePending();
     if (this.client !== null) {
       this.client.disconnect();
       this.client = null;
@@ -298,12 +302,28 @@ export struct MachineLiveCard {
     this.onActiveProfileSynced(matched, effName, this.brewTarget, explicit);
   }
 
+  private busyStateHint(action: string): string {
+    if (this.machineState === 1 || this.machineState === 2) {
+      return `萃取进行中，请等待待机后再${action}`;
+    }
+    if (this.machineState === 3) {
+      return `萃取收尾中，请等待待机后再${action}`;
+    }
+    if (this.machineState === 4) {
+      return `热水放水中，请等待待机后再${action}`;
+    }
+    if (this.machineState === 5) {
+      return `冲洗水路中，请等待待机后再${action}`;
+    }
+    return `请等待咖啡机待机后再${action}`;
+  }
+
   private async handleSwitchProfile(selIdx: number): Promise<void> {
     if (selIdx < 0 || selIdx >= this.profiles.length || this.switchingProfile) {
       return;
     }
     if (this.machineState !== 0) {
-      this.onToast('请等待咖啡机待机后再切换方案');
+      this.onToast(this.busyStateHint('切换方案'));
       return;
     }
     const target: OliwareProfileItem = this.profiles[selIdx];
@@ -339,13 +359,61 @@ export struct MachineLiveCard {
     }
   }
 
+  private resetTarePending(): void {
+    if (this.tareTimer !== -1) {
+      clearTimeout(this.tareTimer);
+      this.tareTimer = -1;
+    }
+    this.tarePending = false;
+    this.tareAwaitingConfirm = false;
+    this.tareZeroHits = 0;
+  }
+
   private async handleTare(): Promise<void> {
-    this.heldYield = -1;
     if (!this.connected) {
+      if (this.heldYield >= 0) {
+        this.heldYield = -1;
+        this.onToast('已清空保留液重');
+      } else {
+        this.onToast('请先连接咖啡机');
+      }
       return;
     }
+    if (this.tarePending) {
+      return;
+    }
+    if (this.machineState !== 0) {
+      this.onToast(this.busyStateHint('去皮'));
+      return;
+    }
+    if (!this.scaleConnected) {
+      this.onToast('请先确认蓝牙秤已连接');
+      return;
+    }
+    this.heldYield = -1;
+    this.tarePending = true;
+    this.tareAwaitingConfirm = false;
+    this.tareZeroHits = 0;
     const ok: boolean = await triggerOliwareTare(this.machineHost);
-    this.onToast(ok ? '已发送去皮归零' : '去皮失败，请确认蓝牙秤已连接');
+    if (!this.tarePending || !this.connected) {
+      this.resetTarePending();
+      return;
+    }
+    if (ok) {
+      this.tareAwaitingConfirm = true;
+      this.tareZeroHits = 0;
+      this.tareTimer = setTimeout(() => {
+        this.tareTimer = -1;
+        if (this.tareAwaitingConfirm) {
+          this.resetTarePending();
+          this.onToast('已发送去皮但未检测到归零，请重试');
+        }
+      }, 3000);
+      this.onToast('去皮中，等待归零确认…');
+    } else {
+      this.resetTarePending();
+      this.onToast('去皮失败，请确认蓝牙秤已连接且机器待机');
+    }
   }
 
   private async handleToggleSteam(): Promise<void> {
@@ -353,7 +421,7 @@ export struct MachineLiveCard {
       return;
     }
     if (this.machineState !== 0) {
-      this.onToast('请等待咖啡机待机后再开关蒸汽');
+      this.onToast(this.busyStateHint('开关蒸汽'));
       return;
     }
     const next: boolean = !this.steamEnabled;
@@ -376,74 +444,39 @@ export struct MachineLiveCard {
       this.profileEditOpen = false;
       return;
     }
+    if (this.machineState !== 0) {
+      this.onToast(this.busyStateHint('在线调参'));
+      return;
+    }
     const cur: OliwareProfileItem | null = this.resolveActiveProfile();
     if (cur === null) {
       this.onToast('暂未获取到当前机内方案');
       return;
     }
-    this.editTemp = cur.targetTemp > 0 ? `${cur.targetTemp}` : (this.brewTarget > 0 ? `${Math.round(this.brewTarget)}` : '93');
-    this.editWeight = cur.targetWeight > 0 ? `${cur.targetWeight}` : '';
-    this.editPre = `${cur.preinfSec >= 0 ? cur.preinfSec : 0}`;
     this.profileEditOpen = true;
   }
 
-  private async saveProfileEdit(): Promise<void> {
-    if (!this.connected || this.editBusy) {
-      return;
+  private handleProfileEditorSaved(selectIdx: number, toastMsg: string): void {
+    this.profileEditOpen = false;
+    this.hapticTap(30);
+    this.onToast(toastMsg);
+    if (this.profileReloadTimer !== -1) {
+      clearTimeout(this.profileReloadTimer);
     }
-    if (this.machineState !== 0) {
-      this.onToast('请等待咖啡机待机后再写入方案参数');
-      return;
-    }
-    const cur: OliwareProfileItem | null = this.resolveActiveProfile();
-    if (cur === null) {
-      return;
-    }
-    const tc: number = parseFloat(this.editTemp);
-    const weightStr: string = this.editWeight.trim();
-    const hasTw: boolean = weightStr !== '';
-    const tw: number = hasTw ? parseFloat(weightStr) : -1;
-    const pre: number = parseFloat(this.editPre);
-    if (isNaN(tc) || tc < 50 || tc > 98) {
-      this.onToast('水温需在 50~98 °C 之间');
-      return;
-    }
-    if (hasTw && (isNaN(tw) || tw < 1 || tw > 250)) {
-      this.onToast('目标液重需在 1~250 g 之间，留空则不修改');
-      return;
-    }
-    if (isNaN(pre) || pre < 0 || pre > 30) {
-      this.onToast('预浸时间需在 0~30 s 之间');
-      return;
-    }
-    this.editBusy = true;
-    const ok: boolean = await editOliwareProfile(this.machineHost, hasTw ? {
-      idx: cur.idx,
-      tc: Math.round(tc),
-      tw: Math.round(tw),
-      pre: Math.round(pre)
-    } : {
-      idx: cur.idx,
-      tc: Math.round(tc),
-      pre: Math.round(pre)
-    });
-    this.editBusy = false;
-    if (ok) {
-      this.profileEditOpen = false;
-      const twMsg: string = hasTw ? ` · ${Math.round(tw)}g` : '';
-      this.onToast(`已写入机内方案：${Math.round(tc)}°C${twMsg} · 预浸 ${Math.round(pre)}s`);
-      if (this.profileReloadTimer !== -1) {
-        clearTimeout(this.profileReloadTimer);
+    this.forceNextSyncExplicit = true;
+    this.profileReloadTimer = setTimeout(async () => {
+      this.profileReloadTimer = -1;
+      this.lastSyncedKey = '';
+      if (selectIdx >= 0 && selectIdx !== this.profileIdx) {
+        if (this.connected && this.machineState === 0) {
+          const swOk: boolean = await switchOliwareProfile(this.machineHost, selectIdx);
+          if (!swOk) {
+            this.onToast('方案已保存，但自动切换未生效，请手动切换');
+          }
+        }
       }
-      this.forceNextSyncExplicit = true;
-      this.profileReloadTimer = setTimeout(() => {
-        this.profileReloadTimer = -1;
-        this.lastSyncedKey = '';
-        this.loadMachineProfiles();
-      }, 450);
-    } else {
-      this.onToast('写入方案参数失败（请确认机器处于待机态）');
-    }
+      this.loadMachineProfiles();
+    }, 450);
   }
 
   private toggleDose(): void {
@@ -574,6 +607,20 @@ export struct MachineLiveCard {
   }
 
   private handleFrame(f: OliwareFrame): void {
+    // 去皮连续 2 帧归零回读校验（|w| <= 0.2 g），仅在 HTTP 请求确认发出后开始计数
+    if (this.tareAwaitingConfirm) {
+      if (f.scaleConnected && Math.abs(f.weight) <= 0.2) {
+        this.tareZeroHits += 1;
+        if (this.tareZeroHits >= 2) {
+          this.resetTarePending();
+          this.hapticTap(30);
+          this.onToast('蓝牙秤已归零');
+        }
+      } else {
+        this.tareZeroHits = 0;
+      }
+    }
+
     // 自动称豆：若物理蓝牙秤已完成 tare 归零，自动同步清空软皮重偏移
     if (this.doseArmed && !this.recording && f.scaleConnected) {
       if (this.doseTareG > 0.5 && Math.abs(f.weight) < 0.4) {
@@ -1142,10 +1189,10 @@ export struct MachineLiveCard {
       this.legendToggleRow(false)
 
       Row({ space: 8 }) {
-        Button('去皮')
+        Button(this.tarePending ? '去皮中…' : '去皮')
           .softBtn(this.t().card, this.t().ink, this.t().line)
           .layoutWeight(1)
-          .enabled(this.connected || this.heldYield >= 0)
+          .enabled((this.connected || this.heldYield >= 0) && !this.tarePending)
           .onClick(() => this.handleTare())
         Button(this.recording ? '结束录制' : '开始录制')
           .softBtn(this.recording ? this.t().okbg : this.t().card,
@@ -1188,60 +1235,19 @@ export struct MachineLiveCard {
   }
 
   @Builder
-  profileQuickEditPanel() {
-    Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        Column({ space: 2 }) {
-          Text('水温 °C').fontSize(10.5).fontColor(this.t().muted)
-          TextInput({ text: this.editTemp })
-            .type(InputType.NUMBER_DECIMAL)
-            .height(32).fontSize(13).fontColor(this.t().ink)
-            .backgroundColor(this.t().field).borderRadius(7)
-            .padding({ left: 8, right: 8 })
-            .onChange((v: string) => { this.editTemp = v; })
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-
-        Column({ space: 2 }) {
-          Text('液重 g').fontSize(10.5).fontColor(this.t().muted)
-          TextInput({ text: this.editWeight, placeholder: '留空不改' })
-            .placeholderColor(this.t().faint)
-            .type(InputType.NUMBER_DECIMAL)
-            .height(32).fontSize(13).fontColor(this.t().ink)
-            .backgroundColor(this.t().field).borderRadius(7)
-            .padding({ left: 8, right: 8 })
-            .onChange((v: string) => { this.editWeight = v; })
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-
-        Column({ space: 2 }) {
-          Text('预浸 s').fontSize(10.5).fontColor(this.t().muted)
-          TextInput({ text: this.editPre })
-            .type(InputType.NUMBER_DECIMAL)
-            .height(32).fontSize(13).fontColor(this.t().ink)
-            .backgroundColor(this.t().field).borderRadius(7)
-            .padding({ left: 8, right: 8 })
-            .onChange((v: string) => { this.editPre = v; })
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      }
-      .width('100%')
-
-      Row({ space: 6 }) {
-        Button(this.editBusy ? '写入中…' : '写入机内方案')
-          .height(30).fontSize(12).fontWeight(FontWeight.Medium)
-          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(15)
-          .layoutWeight(1)
-          .enabled(!this.editBusy && this.machineState === 0)
-          .onClick(() => this.saveProfileEdit())
-        Button('取消')
-          .softBtn(this.t().field, this.t().muted, this.t().line)
-          .height(30).fontSize(12)
-          .onClick(() => { this.profileEditOpen = false; })
-      }
-      .width('100%')
-    }
-    .width('100%').padding(9)
-    .backgroundColor(this.t().soft)
-    .border({ width: 1, color: this.t().line })
-    .borderRadius(10)
+  profileEditorSheetBuilder() {
+    ProfileEditorSheet({
+      themeName: this.themeName,
+      machineHost: this.machineHost,
+      machineState: this.machineState,
+      profile: this.resolveActiveProfile(),
+      fallbackTemp: this.brewTarget > 0 ? this.brewTarget : 93,
+      onClose: () => { this.profileEditOpen = false; },
+      onSaved: (selectIdx: number, toastMsg: string) => {
+        this.handleProfileEditorSaved(selectIdx, toastMsg);
+      },
+      onToast: (msg: string) => { this.onToast(msg); }
+    })
   }
 
   @Builder
@@ -1253,12 +1259,12 @@ export struct MachineLiveCard {
         .fontSize(compact ? 11.5 : 12.5)
         .layoutWeight(1)
         .onClick(() => this.toggleConnect())
-      Button('去皮')
+      Button(this.tarePending ? '去皮中' : '去皮')
         .softBtn(this.t().field, this.t().ink, this.t().line)
         .height(compact ? 30 : 34)
         .fontSize(compact ? 11.5 : 12.5)
-        .width(compact ? 50 : 62)
-        .enabled(this.connected || this.heldYield >= 0)
+        .width(compact ? 54 : 64)
+        .enabled((this.connected || this.heldYield >= 0) && !this.tarePending)
         .onClick(() => this.handleTare())
       Button(this.doseArmed ? '称豆中' : '称豆')
         .softBtn(this.doseArmed ? this.t().okbg : this.t().field,
@@ -1481,7 +1487,7 @@ export struct MachineLiveCard {
                     .enabled(this.machineState === 0 && !this.steamBusy)
                     .onClick(() => this.handleToggleSteam())
                   if (this.profiles.length > 0) {
-                    Button(this.profileEditOpen ? '收起调参' : '调参')
+                    Button('在线调参')
                       .softBtn(this.t().soft, this.t().brand, this.t().line)
                       .height(30).fontSize(11.5)
                       .enabled(this.machineState === 0)
@@ -1503,10 +1509,6 @@ export struct MachineLiveCard {
             }
             .width('100%')
             .alignItems(VerticalAlign.Bottom)
-
-            if (this.connected && this.profileEditOpen) {
-              this.profileQuickEditPanel()
-            }
 
             Row() {
               Text('萃取曲线').fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().muted)
@@ -1612,7 +1614,7 @@ export struct MachineLiveCard {
               .enabled(this.machineState === 0 && !this.steamBusy)
               .onClick(() => this.handleToggleSteam())
             if (this.profiles.length > 0) {
-              Button(this.profileEditOpen ? '收起' : '调参')
+              Button('在线调参')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
                 .height(30).fontSize(11.5)
                 .enabled(this.machineState === 0)
@@ -1636,13 +1638,6 @@ export struct MachineLiveCard {
           .width('100%').margin({ top: 6 })
         }
 
-        if (this.connected && this.profileEditOpen) {
-          Column() {
-            this.profileQuickEditPanel()
-          }
-          .width('100%').margin({ top: 6 })
-        }
-
         Column() {
           this.liveCurveBlock(124)
         }
@@ -1661,5 +1656,11 @@ export struct MachineLiveCard {
     .borderRadius(16)
     .border({ width: 1, color: this.t().line })
     .margin({ bottom: 10 })
+    .bindSheet($$this.profileEditOpen, this.profileEditorSheetBuilder(), {
+      height: SheetSize.LARGE,
+      detents: [SheetSize.LARGE, SheetSize.MEDIUM],
+      dragBar: true,
+      backgroundColor: this.t().bg
+    })
   }
 }

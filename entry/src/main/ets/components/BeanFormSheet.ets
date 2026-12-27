@@ -6,14 +6,18 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { parseBeanText } from '../data/BeanScan';
 import { pickAndScanBeanPhotos, pickBeanImage, ScanOutcome } from '../data/ImageUtil';
 import {
-  applyScanToDraft, beanBadgeTextOf, BeanDraft, beanInkOf, beanStatusTextOf, beanSubInkOf,
+  applyScanToDraft, beanBadgeTextOf, BeanDraft, beanInkOf, beanStatusTextOfBean, beanSubInkOf,
   beanToneOf, cloneBeanDraft, draftGetField, draftOptions, draftSetField, newBeanDraft,
   previewBeanFromDraft, ScanApplyOutcome
 } from '../model/BeanDraft';
 import {
-  Bean, BeanBatch, BEAN_COLOR_NAMES, BEAN_COLORS, CARD_STYLES, COMMON_TASTE, DEFAULT_BASE, Theme, themeOf
+  Bean, BeanBatch, BEAN_COLOR_NAMES, BEAN_COLORS, CARD_STYLES, COMMON_TASTE, DEFAULT_BASE, RestRuleItem,
+  STORAGE_MODES, Theme, themeOf
 } from '../model/Model';
-import { copySnapshot, daysSince, dispProfileName, iso, normalizeBatches, PROFILE_ZH_MAP, starStr, todayIso } from '../model/Logic';
+import {
+  copySnapshot, daysSince, dispProfileName, effectiveRestWindow, iso, normalizeBatches, PROFILE_ZH_MAP,
+  starStr, todayIso
+} from '../model/Logic';
 
 const TAG: string = 'CuizhiBeanForm';
 const FIVE: number[] = [1, 2, 3, 4, 5];
@@ -53,6 +57,7 @@ export struct BeanFormSheet {
   @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop allBeans: Bean[] = [];
+  @Prop restRules: Record<string, RestRuleItem> = {};
   @Prop modes: string[] = [];
   @Prop recentBeanColors: string[] = [];
   @Prop knownProfiles: string[] = [];
@@ -385,7 +390,7 @@ export struct BeanFormSheet {
               .border({ width: 1, color: '#593B2E1E', radius: 9 })
               .padding({ left: 7, right: 7, top: 3, bottom: 3 })
           }
-          Text(`第 ${daysSince(this.formPreview.roastDate)} 天 · ${beanStatusTextOf(this.formPreview.roast, this.formPreview.roastDate)}`)
+          Text(`第 ${daysSince(this.formPreview.roastDate)} 天 · ${beanStatusTextOfBean(this.formPreview, this.restRules)}`)
             .fontSize(10.5).fontColor(beanSubInkOf(this.formPreview))
             .layoutWeight(1).textAlign(TextAlign.End).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -561,13 +566,43 @@ export struct BeanFormSheet {
       this.rowDivider()
       this.pickRow('life', '豆仓状态')
       this.rowDivider()
+      Row({ space: 8 }) {
+        Column() {
+          Text('保存方式').fontSize(14).fontColor(this.t().ink)
+          Text('冷藏/冷冻自动延长赏味期').tinyText(this.t().faint).margin({ top: 2 })
+        }
+        .alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Row({ space: 5 }) {
+          ForEach(STORAGE_MODES, (sm: string) => {
+            Text(sm)
+              .fontSize(12)
+              .fontWeight((this.draft.storageMode || '常温') === sm ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor((this.draft.storageMode || '常温') === sm ? this.t().onBrand : this.t().ink)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor((this.draft.storageMode || '常温') === sm ? this.t().brand : this.t().field)
+              .borderRadius(10)
+              .onClick(() => this.updateField('storageMode', sm))
+          })
+        }
+      }
+      .width('100%').height(58).padding({ left: 14, right: 14 })
+      if ((this.draft.storageMode || '常温') !== '常温') {
+        this.rowDivider()
+        this.fieldRow('storageExtra', '延长赏味天数', (this.draft.storageMode === '冷冻' ? '默认 +90 天' : '默认 +14 天'), true)
+      }
+      this.rowDivider()
+      this.fieldRow('restMin', '自定义养豆起始天', '留空按烘焙度/烘焙商规则', true)
+      this.rowDivider()
+      this.fieldRow('restMax', '自定义赏味截止天', '留空按烘焙度/烘焙商规则', true)
+      this.rowDivider()
       Row({ space: 10 }) {
         Column() {
           Text('赏味状态').fontSize(14).fontColor(this.t().ink)
-          Text('按烘焙日期自动判断').tinyText(this.t().faint).margin({ top: 2 })
+          Text(`适饮期：第 ${effectiveRestWindow(this.formPreview, this.restRules).min}–${effectiveRestWindow(this.formPreview, this.restRules).max} 天`)
+            .tinyText(this.t().faint).margin({ top: 2 })
         }
         .alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Text(`自动 · ${beanStatusTextOf(this.draft.roast, this.draft.date)}`)
+        Text(`自动 · ${beanStatusTextOfBean(this.formPreview, this.restRules)}`)
           .fontSize(13).fontColor(this.t().brand)
           .padding({ left: 10, right: 10, top: 7, bottom: 7 })
           .backgroundColor(this.t().soft).borderRadius(10)
