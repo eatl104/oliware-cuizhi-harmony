@@ -1015,19 +1015,25 @@ export struct MachineLiveCard {
     ctx.arc(cx, cy, 113, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 4 象限实时进度（左上压力 / 右上液重 / 左下流量 / 右下温度）
-    const pFrac: number = this.connected ? Math.max(0, Math.min(1, this.pressure / 12)) : 0;
+    // 4 象限实时进度（严格对齐 Web cuizhi-web.html）：
+    // Q4 (91..118 左上): 压力 0..12 bar (深墨)
+    // Q1 (1..28  右上): 液重 0..60 g   (深墨)
+    // Q2 (31..58 右下): 泵流速 0..6 ml/s (金)
+    // Q3 (61..88 左下): 萃取估算温度 75..100 °C (金)
     const curW: number = this.doseArmed
       ? Math.max(0, this.weight - this.doseTareG)
       : (this.heldYield >= 0 && !this.recording ? this.heldYield : (this.scaleConnected ? this.weight : 0));
-    const wFrac: number = this.connected ? Math.max(0, Math.min(1, curW / 50)) : 0;
-    const fFrac: number = this.connected ? Math.max(0, Math.min(1, this.flow / 6)) : 0;
-    const tFrac: number = this.connected && this.groupTemp > 0
-      ? Math.max(0, Math.min(1, (this.groupTemp - 55) / 50)) : 0;
+    const gEst: number = this.connected && this.groupTemp > 0 ? this.estimatedBrewTemp() : 0;
+    const pN: number = Math.round(Math.max(0, Math.min(1, (this.connected ? this.pressure : 0) / 12)) * 28);
+    const wN: number = Math.round(Math.max(0, Math.min(1, (this.connected ? curW : 0) / 60)) * 28);
+    const fN: number = Math.round(Math.max(0, Math.min(1, (this.connected ? this.flow : 0) / 6)) * 28);
+    const gN: number = Math.round(Math.max(0, Math.min(1, (gEst - 75) / 25)) * 28);
 
+    const cOff: string = '#D5CEC3';
+    const cGold: string = '#B37D2B';
+    const cIv: string = '#231F1A';
     const rOut: number = 108;
-    const rIn: number = 99;
-    const unlitCol: string = 'rgba(31, 28, 24, 0.13)';
+    ctx.lineCap = 'round';
     for (let i: number = 0; i < 120; i++) {
       const mod: number = i % 30;
       if (mod === 0 || mod === 29) {
@@ -1035,23 +1041,22 @@ export struct MachineLiveCard {
       }
       const deg: number = i * 3;
       const rad: number = (deg - 90) * Math.PI / 180;
-      let lit: boolean = false;
-      let col: string = unlitCol;
-      if (i < 30) {
-        const k: number = i / 28;
-        if (k <= wFrac) { lit = true; col = '#1F1C18'; }
-      } else if (i < 60) {
-        const k: number = (60 - i) / 28;
-        if (k <= tFrac) { lit = true; col = '#D4882A'; }
-      } else if (i < 90) {
-        const k: number = (i - 60) / 28;
-        if (k <= fFrac) { lit = true; col = '#2684AB'; }
-      } else {
-        const k: number = (120 - i) / 28;
-        if (k <= pFrac) { lit = true; col = '#B6873C'; }
+      let on: boolean = false;
+      let gold: boolean = false;
+      if (i >= 91 && i <= 118) {
+        on = (i - 91) < pN;
+      } else if (i >= 1 && i <= 28) {
+        on = (i - 1) < wN;
+      } else if (i >= 31 && i <= 58) {
+        on = (i - 31) < fN;
+        gold = true;
+      } else if (i >= 61 && i <= 88) {
+        on = (i - 61) < gN;
+        gold = true;
       }
-      ctx.strokeStyle = col;
-      ctx.lineWidth = lit ? 1.8 : 1;
+      const rIn: number = on ? 97 : 99;
+      ctx.strokeStyle = on ? (gold ? cGold : cIv) : cOff;
+      ctx.lineWidth = on ? 2.6 : 1.2;
       ctx.beginPath();
       ctx.moveTo(cx + rIn * Math.cos(rad), cy + rIn * Math.sin(rad));
       ctx.lineTo(cx + rOut * Math.cos(rad), cy + rOut * Math.sin(rad));
@@ -1246,6 +1251,10 @@ export struct MachineLiveCard {
     return this.connected && this.scaleConnected ? this.weight.toFixed(1) : '--';
   }
 
+  private estimatedBrewTemp(): number {
+    return this.groupTemp >= 60 ? (this.groupTemp - 4) : this.groupTemp;
+  }
+
   @Builder
   profileEditorSheetBuilder() {
     ProfileEditorSheet({
@@ -1396,31 +1405,32 @@ export struct MachineLiveCard {
       .alignItems(HorizontalAlign.Center)
       .position({ x: 122, y: 50 })
 
-      // 左下：流量（镜像对称居中于 x=82, y=152）
+      // 左下：萃取估算温度（对齐 Web Q3）
       Column({ space: 2 }) {
-        Text('流量').fontSize(9.5).fontColor(this.t().muted)
+        Text(this.brewTarget > 0 ? `萃取 · 设定 ${this.brewTarget}°C` : '萃取估算')
+          .fontSize(9).fontColor(this.t().muted).maxLines(1)
+        Row({ space: 2 }) {
+          Text(this.connected && this.groupTemp > 0 ? `${this.estimatedBrewTemp()}` : '--')
+            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text('°C').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
+        }
+      }
+      .width(84)
+      .alignItems(HorizontalAlign.Center)
+      .position({ x: 38, y: 150 })
+
+      // 右下：泵流速（对齐 Web Q2）
+      Column({ space: 2 }) {
+        Text('泵流速').fontSize(9.5).fontColor(this.t().muted)
         Row({ space: 2 }) {
           Text(this.connected ? this.flow.toFixed(1) : '--')
             .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().coffee)
           Text('ml/s').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
         }
       }
-      .width(72)
+      .width(74)
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 46, y: 152 })
-
-      // 右下：萃取温度（镜像对称居中于 x=158, y=152）
-      Column({ space: 2 }) {
-        Text('萃取温度').fontSize(9.5).fontColor(this.t().muted)
-        Row({ space: 2 }) {
-          Text(this.connected && this.groupTemp > 0 ? `${this.groupTemp}` : '--')
-            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Text('°C').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
-        }
-      }
-      .width(72)
-      .alignItems(HorizontalAlign.Center)
-      .position({ x: 122, y: 152 })
+      .position({ x: 122, y: 150 })
     }
     .width(240).height(240)
   }
@@ -1457,7 +1467,9 @@ export struct MachineLiveCard {
           Column({ space: 8 }) {
             this.precisionDialWidget()
             Row({ space: 6 }) {
-              Text(`锅炉 ${this.connected && this.boilerTemp > 0 ? `${this.boilerTemp}°C` : '--'}${this.brewTarget > 0 ? `/${this.brewTarget}°` : ''}`)
+              Text(`冲煮头 ${this.connected && this.groupTemp > 0 ? `${this.groupTemp}°C` : '--'}`)
+                .fontSize(10.5).fontColor(this.t().muted)
+              Text(`锅炉 ${this.connected && this.boilerTemp > 0 ? `${this.boilerTemp}°C` : '--'}`)
                 .fontSize(10.5).fontColor(this.t().muted)
               Text(`蒸汽 ${this.connected && this.steamTemp > 0 ? `${this.steamTemp}°C` : '--'}`)
                 .fontSize(10.5).fontColor(this.t().muted)
