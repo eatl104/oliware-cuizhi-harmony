@@ -9,10 +9,10 @@ import {
   Snapshot, Taster, Theme, themeOf, zeroSensory
 } from '../model/Model';
 import {
-  activeBatchOf, ageOn, compareRows, copyFlowSamples, copyScreenProfile, copySeg, copySnapshot,
-  decodePre, derive, diffLabelOf, dispProfileName, encodePre, inferModeFromProfile,
+  activeBatchOf, ageOn, copyFlowSamples, copyScreenProfile, copySeg, copySnapshot,
+  decodePre, derive, dispProfileName, encodePre, inferModeFromProfile,
   MachineProfileAutoFill, mapMachineProfileToParams, modeKind, num, ParsedOliwareShot,
-  preShort, segBrief, segDefaults, shotRow, snapRow, uuid
+  preShort, segBrief, segDefaults, uuid
 } from '../model/Logic';
 import {
   BackupShotOption, fetchOliwareShotList, fetchOliwareShotProfile,
@@ -489,37 +489,6 @@ export struct BrewTab {
       time: this.fTime, pressure: this.fPressure, curve: this.fCurve, opMode: this.fOpMode,
       segKind: this.fSegKind, segs: this.segs
     };
-  }
-
-  private diffLine(): string {
-    // 显式依赖 rev，确保保存新记录或刷新基线后对比文案立刻重算
-    if (this.rev < 0) {
-      return '';
-    }
-    const b: Bean | null = this.getCurrentBean();
-    if (b === null) {
-      return '先到「豆仓」页新建一支咖啡豆，就能开始记录';
-    }
-    let prev: CmpRow | null = null;
-    if (this.cmpBase === 'base') {
-      prev = snapRow(b.baseline);
-    } else {
-      const arr: Shot[] = this.getBeanShots(b.id);
-      prev = arr.length > 0 ? shotRow(arr[0]) : null;
-    }
-    if (prev === null) {
-      return this.cmpBase === 'base' ? '这支豆还没有基线' : '这支豆还没有上一杯';
-    }
-    const ch = compareRows(this.presetId, prev, this.currentCmpRow());
-    const lab: string = this.cmpBase === 'base' ? '本豆基线' : '同豆上一杯';
-    if (ch.length === 0) {
-      return `与${lab}相同（复刻时正常）`;
-    }
-    if (ch.length === 1) {
-      const fname: string = diffLabelOf(ch[0].k, this.presetId, this.fMode || prev.mode);
-      return `相对${lab}：${fname} ${ch[0].a || '空'} → ${ch[0].b || '空'}（仅 1 项，好判断）`;
-    }
-    return `⚠ 相对${lab}同时改了 ${ch.length} 项，建议只动一个`;
   }
 
   private clearCapturedProfile(): void {
@@ -1478,26 +1447,6 @@ export struct BrewTab {
     .cardBox(this.t().card, this.t().line)
   }
 
-  @Builder
-  diffCompareSection() {
-    Row() {
-      Text('参数变化对比').tinyText(this.t().muted)
-      Blank()
-      this.chipBtn('同豆上一杯', this.cmpBase !== 'base', () => this.onChangeCmpBase('prev'))
-      this.chipBtn('本豆基线', this.cmpBase === 'base', () => this.onChangeCmpBase('base'))
-    }
-    .width('100%').padding({ left: 4, right: 4 })
-
-    Text(this.diffLine())
-      .fontSize(12.5)
-      .fontColor(this.diffLine().indexOf('⚠') >= 0 ? this.t().warn : this.t().muted)
-      .padding(10)
-      .width('100%')
-      .backgroundColor(this.diffLine().indexOf('⚠') >= 0 ? this.t().warnbg : this.t().soft)
-      .borderRadius(8)
-      .margin({ bottom: 10 })
-  }
-
   /** 展开态表单行：左侧标签、右侧数值，底部细线（跟随当前主题）。 */
   @Builder
   fieldRow(key: string, label: string, value: string, unit: string, onChange: (v: string) => void) {
@@ -1761,7 +1710,6 @@ export struct BrewTab {
 
               Column() {
                 this.beanCard()
-                this.diffCompareSection()
 
                 Button(this.tasteOpen ? '▾ 收起风味与品鉴' : this.tasteSummaryLabel())
                   .softBtn(this.t().soft, this.t().brand, this.t().line)
@@ -1803,7 +1751,6 @@ export struct BrewTab {
 
               Column() {
                 this.basicParamsCard()
-                this.diffCompareSection()
                 this.bottomActionsSection()
               }
               .layoutWeight(1)
@@ -1817,7 +1764,6 @@ export struct BrewTab {
             this.machineLiveSection()
             this.capturedCurveCard()
             this.basicParamsCard()
-            this.diffCompareSection()
             this.bottomActionsSection()
           }
           Blank().height(16)
