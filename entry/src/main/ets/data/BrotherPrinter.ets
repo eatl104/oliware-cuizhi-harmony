@@ -6,6 +6,7 @@
  * - 支持 12mm / 9mm / 6mm TZe 标签带，默认 12mm（180 DPI，中间 64 dots 有效打印区）
  */
 import { access, connection, socket } from '@kit.ConnectivityKit';
+import { LengthMetricsUnit } from '@kit.ArkUI';
 import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -160,7 +161,7 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
   const font1Px: number = tapeMm === 6 ? 18 : (tapeMm === 9 ? 22 : (line2 !== '' ? 28 : 38));
   const font2Px: number = tapeMm === 6 ? 12 : (tapeMm === 9 ? 15 : 19);
 
-  const measureCanvas: OffscreenCanvas = new OffscreenCanvas(16, PRINTHEAD_DOTS);
+  const measureCanvas: OffscreenCanvas = new OffscreenCanvas(16, PRINTHEAD_DOTS, LengthMetricsUnit.PX);
   const mCtx: OffscreenCanvasRenderingContext2D = measureCanvas.getContext('2d');
   mCtx.font = `bold ${font1Px}px sans-serif`;
   const w1: number = mCtx.measureText(line1).width;
@@ -170,7 +171,7 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
   const contentW: number = Math.ceil(Math.max(w1, w2));
   const widthPx: number = Math.max(120, Math.min(900, contentW + 24));
 
-  const canvas: OffscreenCanvas = new OffscreenCanvas(widthPx, PRINTHEAD_DOTS);
+  const canvas: OffscreenCanvas = new OffscreenCanvas(widthPx, PRINTHEAD_DOTS, LengthMetricsUnit.PX);
   const ctx: OffscreenCanvasRenderingContext2D = canvas.getContext('2d');
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, widthPx, PRINTHEAD_DOTS);
@@ -191,17 +192,23 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
 
   const imgData: ImageData = ctx.getImageData(0, 0, widthPx, PRINTHEAD_DOTS);
   const pixels: Uint8ClampedArray = imgData.data;
+  const iw: number = imgData.width > 0 ? imgData.width : widthPx;
+  const ih: number = imgData.height > 0 ? imgData.height : PRINTHEAD_DOTS;
 
   // 逐列（x = 0 .. widthPx - 1）生成 16 字节光栅行（PT-P300BT 中间 64 dots 对应 bit 32..95）
   const rasterChunks: Uint8Array[] = [];
   let totalRasterBytes: number = 0;
+  let blackDots: number = 0;
   for (let x: number = 0; x < widthPx; x++) {
+    const sx: number = Math.min(iw - 1, Math.floor((x * iw) / widthPx));
     const row: Uint8Array = new Uint8Array(RASTER_BYTES_PER_LINE);
     for (let y: number = 0; y < PRINTHEAD_DOTS; y++) {
-      const pIdx: number = (y * widthPx + x) * 4;
+      const sy: number = Math.min(ih - 1, Math.floor((y * ih) / PRINTHEAD_DOTS));
+      const pIdx: number = (sy * iw + sx) * 4;
       // 灰度亮度 < 165 判定为黑点（抗锯齿字体笔画更饱满）
       const lum: number = (pixels[pIdx] * 77 + pixels[pIdx + 1] * 150 + pixels[pIdx + 2] * 29) >> 8;
       if (lum < 165) {
+        blackDots++;
         const dotIdx: number = 32 + (PRINTHEAD_DOTS - 1 - y);
         const byteIdx: number = dotIdx >> 3;
         const bitMask: number = 1 << (7 - (dotIdx & 7));
@@ -223,6 +230,11 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
       rasterChunks.push(cmd);
       totalRasterBytes += cmd.length;
     }
+  }
+  hilog.info(DOMAIN, TAG, 'rendered label %{public}dx%{public}d (img %{public}dx%{public}d), blackDots=%{public}d, raster=%{public}dB',
+    widthPx, PRINTHEAD_DOTS, iw, ih, blackDots, totalRasterBytes);
+  if (blackDots === 0) {
+    throw new Error('标签画布渲染为空白，已取消发送以避免浪费标签带');
   }
 
   // 组装单张或多张打印任务
