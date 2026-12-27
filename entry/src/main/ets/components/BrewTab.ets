@@ -1729,7 +1729,6 @@ export struct BrewTab {
                   .onClick(() => this.openRoomy())
               }
               .width('100%')
-              .constraintSize({ maxWidth: 560 })
               .alignItems(HorizontalAlign.Start)
               .opacity(this.enterAlpha(1))
               .translate({ y: this.enterShift(1) })
