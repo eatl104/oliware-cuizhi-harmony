@@ -1003,15 +1003,14 @@ export struct MachineLiveCard {
     const cy: number = size / 2;
     ctx.clearRect(0, 0, size, size);
 
-    const isDark: boolean = this.themeName !== 'warm' && this.themeName !== 'cream';
-    // 双层外框细线（自适应深浅主题）
-    ctx.strokeStyle = isDark ? 'rgba(240, 237, 230, 0.16)' : 'rgba(31, 28, 24, 0.14)';
+    // 双层外框细线（匹配 APP_THEME 浅色卡片）
+    ctx.strokeStyle = 'rgba(31, 28, 24, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(cx, cy, 118, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = isDark ? 'rgba(240, 237, 230, 0.08)' : 'rgba(31, 28, 24, 0.08)';
+    ctx.strokeStyle = 'rgba(31, 28, 24, 0.08)';
     ctx.beginPath();
     ctx.arc(cx, cy, 113, 0, Math.PI * 2);
     ctx.stroke();
@@ -1028,7 +1027,7 @@ export struct MachineLiveCard {
 
     const rOut: number = 108;
     const rIn: number = 99;
-    const unlitCol: string = isDark ? 'rgba(240, 237, 230, 0.14)' : 'rgba(31, 28, 24, 0.12)';
+    const unlitCol: string = 'rgba(31, 28, 24, 0.13)';
     for (let i: number = 0; i < 120; i++) {
       const mod: number = i % 30;
       if (mod === 0 || mod === 29) {
@@ -1040,7 +1039,7 @@ export struct MachineLiveCard {
       let col: string = unlitCol;
       if (i < 30) {
         const k: number = i / 28;
-        if (k <= wFrac) { lit = true; col = isDark ? '#F0EDE6' : '#1F1C18'; }
+        if (k <= wFrac) { lit = true; col = '#1F1C18'; }
       } else if (i < 60) {
         const k: number = (60 - i) / 28;
         if (k <= tFrac) { lit = true; col = '#D4882A'; }
