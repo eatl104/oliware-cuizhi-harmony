@@ -16,6 +16,15 @@ import {
 } from '../data/OliwareClient';
 import { OliwareProfileItem, OliwareProfileStep, Theme, themeOf } from '../model/Model';
 
+interface CurveSegRange {
+  s0: number;
+  s1: number;
+  sy: number;
+}
+
+const PRESSURE_PRESETS: number[] = [2, 4, 6, 8, 9];
+const FLOW_PRESETS: number[] = [1.5, 2.0, 2.5, 3.0, 4.0];
+
 @Component
 export struct ProfileEditorSheet {
   @Prop themeName: string = 'obsidian';
@@ -29,27 +38,37 @@ export struct ProfileEditorSheet {
   onToast: (msg: string) => void = () => {};
 
   @State nameText: string = '';
-  @State mode: number = 0;
+  @State @Watch('redrawCurve') mode: number = 0;
   @State tc: number = 93;
   @State tw: number = 36;
-  @State pre: number = 0;
-  @State soakLvl: number = 1;
-  @State preFlow: number = 2.0;
+  @State @Watch('redrawCurve') pre: number = 0;
+  @State @Watch('redrawCurve') soakLvl: number = 1;
+  @State @Watch('redrawCurve') preFlow: number = 2.0;
   @State maxP: number = 9;
-  @State steps: OliwareProfileDraftStep[] = [];
-  @State selStepIdx: number = 0;
+  @State @Watch('redrawCurve') steps: OliwareProfileDraftStep[] = [];
+  @State @Watch('redrawCurve') selStepIdx: number = 0;
   @State busy: boolean = false;
   @State hydrating: boolean = false;
   @State binReady: boolean = false;
   @State importOpen: boolean = false;
   @State importText: string = '';
   @State confirmDelete: boolean = false;
-  @State chartW: number = 300;
+  @State @Watch('redrawCurve') chartW: number = 320;
+  @State curveDragging: boolean = false;
 
   private archive: ProfilesBinArchive | null = null;
   private hydratePromise: Promise<void> | null = null;
   private closed: boolean = false;
   private confirmDelTimer: number = -1;
+  private curveSettings: RenderingContextSettings = new RenderingContextSettings(true);
+  private curveCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.curveSettings);
+  private curveReady: boolean = false;
+  private curveSegRanges: CurveSegRange[] = [];
+  private curveTotT: number = 30;
+  private curveMaxY: number = 12;
+  private dragMode: string = '';
+  private dragTotT: number = 30;
+  private dragS0: number = 0;
 
   private t(): Theme {
     return themeOf(this.themeName);
@@ -602,241 +621,639 @@ export struct ProfileEditorSheet {
     }.width('100%')
   }
 
-  @Builder
-  curvePreviewCard() {
-    Column({ space: 6 }) {
-      Row() {
-        Text(this.mode === 1 ? '目标流速预览 (ml/s)' : '目标压力预览 (bar)')
-          .fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().muted)
-        Blank()
-        Text(`${this.steps.length} 段 · 约 ${this.totalPreviewSec()}s`)
-          .fontSize(11).fontColor(this.t().faint)
-      }.width('100%')
-
-      Stack({ alignContent: Alignment.TopStart }) {
-        Column() {
-          Divider().color(this.t().line).opacity(0.45)
-          Blank()
-          Divider().color(this.t().line).opacity(0.45)
-          Blank()
-          Divider().color(this.t().line).opacity(0.45)
-        }
-        .width('100%').height(110).padding({ top: 14, bottom: 14 })
-
-        Polyline({ width: this.chartW, height: 110 })
-          .points(this.previewPolylinePoints(this.chartW, 110))
-          .fillOpacity(0)
-          .stroke(this.mode === 1 ? '#38BDF8' : this.t().brand)
-          .strokeWidth(2.4)
-          .strokeLineJoin(LineJoinStyle.Round)
-          .strokeLineCap(LineCapStyle.Round)
-
-        Text(this.mode === 1 ? '9.5 ml/s' : '12 bar')
-          .fontSize(9.5).fontColor(this.t().faint)
-          .position({ x: 6, y: 2 })
-        Text('0')
-          .fontSize(9.5).fontColor(this.t().faint)
-          .position({ x: 6, y: 94 })
-      }
-      .width('100%')
-      .height(110)
-      .backgroundColor(this.t().field)
-      .borderRadius(10)
-      .onAreaChange((_oldVal: Area, newVal: Area) => {
-        const w: number = Number(newVal.width);
-        if (w > 120) {
-          this.chartW = w;
-        }
-      })
+  private redrawCurve(): void {
+    if (this.curveReady && !this.closed) {
+      this.drawCurveCanvas(this.dragMode !== '' ? this.dragTotT : 0);
     }
-    .width('100%')
-    .padding(10)
-    .backgroundColor(this.t().card)
-    .border({ width: 1, color: this.t().line })
-    .borderRadius(12)
+  }
+
+  private drawCurveCanvas(fixedTotT: number = 0): void {
+    if (!this.curveReady) {
+      return;
+    }
+    const ctx: CanvasRenderingContext2D = this.curveCtx;
+    const W: number = Math.max(240, this.chartW);
+    const H: number = 172;
+    const px0: number = 28;
+    const px1: number = W - 46;
+    const py0: number = 32;
+    const py1: number = 152;
+    const pw: number = Math.max(80, px1 - px0);
+    const ph: number = py1 - py0;
+    const isFlow: boolean = this.mode === 1;
+    const maxY: number = isFlow ? 10.0 : 12.0;
+    const col: string = isFlow ? '#38BDF8' : this.t().brand;
+    const colDark: string = '#15120E';
+    const cPre: string = '#52C48A';
+    const cGrid: string = this.t().line;
+    const cTxt: string = this.t().faint;
+
+    ctx.clearRect(0, 0, W, H);
+
+    // 1. 计算各段起止时间与坐标点
+    const preDur: number = Math.max(0, this.pre);
+    const preY: number = isFlow ? Math.max(0.5, this.preFlow) : (this.soakLvl === 0 ? 1.5 : (this.soakLvl === 2 ? 3.5 : 2.5));
+    let curT: number = preDur;
+    let prevY: number = preDur > 0 ? preY : 0;
+    const segRanges: CurveSegRange[] = [];
+    const stepPaths: Array<Array<Array<number>>> = [];
+    for (let i: number = 0; i < this.steps.length; i++) {
+      const s: OliwareProfileDraftStep = this.steps[i];
+      const d: number = Math.max(1, s.durSec);
+      const r: number = Math.max(0, Math.min(d, s.rampSec));
+      const sy: number = Math.max(0, Math.min(maxY, s.target));
+      const s0: number = curT;
+      const s1: number = curT + d;
+      const pts: Array<Array<number>> = [[s0, prevY]];
+      if (r > 0) {
+        pts.push([s0 + r, sy]);
+      } else {
+        pts.push([s0, sy]);
+      }
+      pts.push([s1, sy]);
+      stepPaths.push(pts);
+      segRanges.push({ s0: s0, s1: s1, sy: sy });
+      curT = s1;
+      prevY = sy;
+    }
+    const rawTot: number = Math.max(12, curT);
+    const totT: number = fixedTotT > 0 ? Math.max(fixedTotT, rawTot) : Math.max(20, Math.ceil((rawTot + 4) / 5) * 5);
+    this.curveSegRanges = segRanges;
+    this.curveTotT = totT;
+    this.curveMaxY = maxY;
+
+    const px = (t: number): number => px0 + (Math.max(0, Math.min(totT, t)) / totT) * pw;
+    const py = (v: number): number => py1 - (Math.max(0, Math.min(maxY, v)) / maxY) * ph;
+
+    // 2. 网格与坐标轴刻度
+    ctx.font = '10vp sans-serif';
+    ctx.lineWidth = 1;
+    const yTicks: number[] = isFlow ? [0, 2.5, 5, 7.5, 10] : [0, 3, 6, 9, 12];
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let i: number = 0; i < yTicks.length; i++) {
+      const yv: number = yTicks[i];
+      const yy: number = py(yv);
+      ctx.strokeStyle = cGrid;
+      ctx.globalAlpha = 0.45;
+      ctx.beginPath();
+      ctx.moveTo(px0, yy);
+      ctx.lineTo(px1, yy);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = cTxt;
+      ctx.fillText(isFlow && yv % 1 !== 0 ? yv.toFixed(1) : `${yv}`, px0 - 5, yy);
+    }
+
+    const xStep: number = totT <= 30 ? 5 : (totT <= 60 ? 10 : (totT <= 120 ? 20 : 30));
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (let xv: number = 0; xv <= totT; xv += xStep) {
+      const xx: number = px(xv);
+      ctx.strokeStyle = cGrid;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.moveTo(xx, py0);
+      ctx.lineTo(xx, py1);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = cTxt;
+      ctx.fillText(`${xv}s`, xx, py1 + 4);
+    }
+
+    // 绘图区外框
+    ctx.strokeStyle = cGrid;
+    ctx.globalAlpha = 0.7;
+    ctx.strokeRect(px0, py0, pw, ph);
+    ctx.globalAlpha = 1;
+
+    // 3. 预浸虚线阴影区
+    if (preDur > 0) {
+      const preX: number = px(preDur);
+      const prePy: number = py(preY);
+      ctx.fillStyle = cPre;
+      ctx.globalAlpha = 0.16;
+      ctx.beginPath();
+      ctx.moveTo(px0, py1);
+      ctx.lineTo(px0, prePy);
+      ctx.lineTo(preX, prePy);
+      ctx.lineTo(preX, py1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = cPre;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px0, prePy);
+      ctx.lineTo(preX, prePy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 4. 分段面积与折线（选中段高亮渐变）
+    for (let i: number = 0; i < stepPaths.length; i++) {
+      const pts: Array<Array<number>> = stepPaths[i];
+      const seg: CurveSegRange = segRanges[i];
+      const active: boolean = i === this.selStepIdx;
+
+      ctx.beginPath();
+      ctx.moveTo(px(pts[0][0]), py(pts[0][1]));
+      for (let k: number = 1; k < pts.length; k++) {
+        ctx.lineTo(px(pts[k][0]), py(pts[k][1]));
+      }
+      ctx.lineTo(px(seg.s1), py1);
+      ctx.lineTo(px(seg.s0), py1);
+      ctx.closePath();
+      if (active) {
+        const grad: CanvasGradient = ctx.createLinearGradient(0, py0, 0, py1);
+        grad.addColorStop(0, isFlow ? 'rgba(56,189,248,0.34)' : 'rgba(214,162,92,0.34)');
+        grad.addColorStop(1, isFlow ? 'rgba(56,189,248,0.04)' : 'rgba(214,162,92,0.04)');
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      }
+      ctx.fill();
+
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = active ? 1 : 0.42;
+      ctx.lineWidth = active ? 2.6 : 1.4;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(px(pts[0][0]), py(pts[0][1]));
+      for (let k: number = 1; k < pts.length; k++) {
+        ctx.lineTo(px(pts[k][0]), py(pts[k][1]));
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      if (active) {
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(px(seg.s0), py0);
+        ctx.lineTo(px(seg.s0), py1);
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.85;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(px(seg.s1), py0);
+        ctx.lineTo(px(seg.s1), py1);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // 5. 顶部水平时长滑标 + 右侧垂直目标值滑标（与 Web/原厂一致）
+    if (this.steps.length > 0 && this.selStepIdx >= 0 && this.selStepIdx < segRanges.length) {
+      const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+      const seg: CurveSegRange = segRanges[this.selStepIdx];
+      const hx: number = Math.max(px0 + 26, Math.min(px1 - 26, px(seg.s1)));
+      const hy: number = Math.max(py0 + 11, Math.min(py1 - 11, py(seg.sy)));
+      const midX: number = px((seg.s0 + seg.s1) / 2);
+      const dotY: number = py(seg.sy);
+
+      // 顶部轨道
+      ctx.strokeStyle = cGrid;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px0, 14);
+      ctx.lineTo(px1, 14);
+      ctx.stroke();
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(px(seg.s0), 14);
+      ctx.lineTo(px(seg.s1), 14);
+      ctx.stroke();
+
+      // 顶部时长胶囊 ‹ 25s ›
+      this.fillRoundRect(ctx, hx - 26, 3, 52, 22, 11, col);
+      ctx.fillStyle = colDark;
+      ctx.font = 'bold 10.5vp sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`‹ ${s.durSec}s ›`, hx, 14.5);
+
+      // 右侧虚线引导 + 垂直轨道
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px(seg.s1), dotY);
+      ctx.lineTo(W - 40, dotY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+
+      const trackX: number = W - 22;
+      ctx.strokeStyle = cGrid;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(trackX, py0);
+      ctx.lineTo(trackX, py1);
+      ctx.stroke();
+
+      // 右侧压力/流速胶囊
+      this.fillRoundRect(ctx, W - 41, hy - 11, 38, 22, 11, col);
+      ctx.fillStyle = colDark;
+      ctx.font = 'bold 10.5vp sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(s.target.toFixed(1), W - 22, hy + 0.5);
+
+      // 曲线高亮拖拽节点
+      ctx.beginPath();
+      ctx.arc(midX, dotY, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#0B0B0A';
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+  }
+
+  private fillRoundRect(
+    ctx: CanvasRenderingContext2D,
+    x: number, y: number, w: number, h: number, r: number, color: string
+  ): void {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private handleCurveTouch(e: TouchEvent): void {
+    if (!e.touches || e.touches.length === 0 || this.steps.length === 0) {
+      return;
+    }
+    const W: number = Math.max(240, this.chartW);
+    const px0: number = 28;
+    const px1: number = W - 46;
+    const py0: number = 32;
+    const py1: number = 152;
+    const x: number = e.touches[0].x;
+    const y: number = e.touches[0].y;
+
+    if (e.type === TouchType.Down) {
+      if (y <= 34 && x >= px0 - 12 && x <= px1 + 12) {
+        this.dragMode = 'time';
+        this.dragTotT = this.curveTotT;
+        this.dragS0 = this.selStepIdx >= 0 && this.selStepIdx < this.curveSegRanges.length
+          ? this.curveSegRanges[this.selStepIdx].s0 : 0;
+        this.curveDragging = true;
+        return;
+      }
+      if (x >= px1 - 6 && y >= py0 - 12 && y <= py1 + 12) {
+        this.dragMode = 'val';
+        this.dragTotT = this.curveTotT;
+        this.curveDragging = true;
+        return;
+      }
+      // 点选或直接拖动当前段节点
+      if (this.selStepIdx >= 0 && this.selStepIdx < this.curveSegRanges.length) {
+        const seg: CurveSegRange = this.curveSegRanges[this.selStepIdx];
+        const midX: number = px0 + (((seg.s0 + seg.s1) / 2) / this.curveTotT) * (px1 - px0);
+        const dotY: number = py1 - (seg.sy / this.curveMaxY) * (py1 - py0);
+        if (Math.abs(x - midX) <= 20 && Math.abs(y - dotY) <= 20) {
+          this.dragMode = 'val';
+          this.dragTotT = this.curveTotT;
+          this.curveDragging = true;
+          return;
+        }
+      }
+      if (x >= px0 && x <= px1 && y >= py0 && y <= py1) {
+        const tClick: number = ((x - px0) / (px1 - px0)) * this.curveTotT;
+        for (let i: number = 0; i < this.curveSegRanges.length; i++) {
+          if (tClick >= this.curveSegRanges[i].s0 && tClick <= this.curveSegRanges[i].s1) {
+            if (this.selStepIdx !== i) {
+              this.selStepIdx = i;
+            }
+            break;
+          }
+        }
+      }
+    } else if (e.type === TouchType.Move && this.dragMode !== '') {
+      if (this.selStepIdx < 0 || this.selStepIdx >= this.steps.length) {
+        return;
+      }
+      const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+      if (this.dragMode === 'time') {
+        const frac: number = Math.max(0, Math.min(1, (x - px0) / (px1 - px0)));
+        const newD: number = Math.max(1, Math.min(240, Math.round(frac * this.dragTotT - this.dragS0)));
+        if (newD !== s.durSec) {
+          this.updateCurStep(s.target, newD, s.rampSec, s.cond, s.exitVal);
+        }
+      } else if (this.dragMode === 'val') {
+        const frac: number = Math.max(0, Math.min(1, (py1 - y) / (py1 - py0)));
+        const stepT: number = this.mode === 1 ? 0.2 : 0.5;
+        const maxT: number = this.mode === 1 ? 9.4 : 12.0;
+        const rawT: number = Math.round((frac * this.curveMaxY) / stepT) * stepT;
+        const newT: number = Math.max(0, Math.min(maxT, Math.round(rawT * 10) / 10));
+        if (newT !== s.target) {
+          this.updateCurStep(newT, s.durSec, s.rampSec, s.cond, s.exitVal);
+        }
+      }
+    } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      if (this.dragMode !== '') {
+        this.dragMode = '';
+        this.curveDragging = false;
+        this.drawCurveCanvas(0);
+      }
+    }
+  }
+
+  private exitConditionDesc(cond: number): string {
+    if (cond === 1) return '达到目标重量或时长即进入下步（先到为准）';
+    if (cond === 2) return '压力达到阈值或时长结束即进入下步';
+    if (cond === 3) return '流量达到阈值或时长结束即进入下步';
+    return '按上方设定时长结束后进入下步';
   }
 
   @Builder
-  stepEditorCard() {
+  curveAndStepCard() {
     Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        Text('分段曲线 (1–5段)').fontSize(12.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+      Row() {
+        Text('萃取曲线').fontSize(12.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+        Text(' · 可拖动滑标或点选阶段').fontSize(11).fontColor(this.t().faint)
         Blank()
-        if (this.steps.length < 5) {
-          Text('+ 新增段')
-            .fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .backgroundColor(this.t().field).borderRadius(10)
-            .onClick(() => this.addStep())
-        }
+        Text(`${this.steps.length}段 · ${this.totalPreviewSec()}s`)
+          .fontSize(11).fontColor(this.t().faint)
       }.width('100%')
 
-      // 步骤选择芯片
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(this.steps, (st: OliwareProfileDraftStep, idx: number) => {
-          Row({ space: 4 }) {
-            Text(`#${idx + 1} ${st.target.toFixed(1)}${this.mode === 1 ? 'ml' : 'b'}·${this.stepExitLabel(st)}`)
-              .fontSize(11)
-              .fontWeight(this.selStepIdx === idx ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.selStepIdx === idx ? this.t().onBrand : this.t().ink)
+      // 交互式触控画布（支持顶部拖时长、右侧拖压力/流速、点选切换段）
+      Canvas(this.curveCtx)
+        .width('100%')
+        .height(172)
+        .backgroundColor(this.t().field)
+        .borderRadius(10)
+        .onReady(() => {
+          this.curveReady = true;
+          this.drawCurveCanvas(0);
+        })
+        .onAreaChange((_oldVal: Area, newVal: Area) => {
+          const w: number = Number(newVal.width);
+          if (w > 120 && Math.abs(w - this.chartW) > 1) {
+            this.chartW = w;
           }
-          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-          .margin({ right: 6, bottom: 6 })
-          .backgroundColor(this.selStepIdx === idx ? this.t().brand : this.t().field)
-          .borderRadius(12)
-          .onClick(() => { this.selStepIdx = idx; })
-        }, (st: OliwareProfileDraftStep, idx: number) => `${idx}_${st.target}_${st.durSec}_${st.cond}_${st.exitVal}`)
-      }.width('100%')
+        })
+        .onTouch((e: TouchEvent) => this.handleCurveTouch(e))
 
       if (this.selStepIdx >= 0 && this.selStepIdx < this.steps.length) {
-        Column({ space: 8 }) {
-          Row() {
-            Text(`正在编辑：第 ${this.selStepIdx + 1} 段`)
-              .fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().muted)
-            Blank()
-            if (this.steps.length > 1) {
-              Text('删除此段')
-                .fontSize(11).fontColor(this.t().warn)
-                .onClick(() => this.removeCurStep())
-            }
-          }.width('100%')
-
-          // 目标值
-          this.stepperRow(
-            this.mode === 1 ? '目标流速 (ml/s)' : '目标压力 (bar)',
-            this.mode === 1
-              ? `${this.steps[this.selStepIdx].target.toFixed(1)} ml/s`
-              : `${this.steps[this.selStepIdx].target.toFixed(1)} bar`,
-            () => {
-              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-              const delta: number = this.mode === 1 ? 0.2 : 0.5;
-              this.updateCurStep(s.target - delta, s.durSec, s.rampSec, s.cond, s.exitVal);
-            },
-            () => {
-              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-              const delta: number = this.mode === 1 ? 0.2 : 0.5;
-              this.updateCurStep(s.target + delta, s.durSec, s.rampSec, s.cond, s.exitVal);
-            }
-          )
-
-          // 时长
-          this.stepperRow(
-            '持续时长 (s)',
-            `${this.steps[this.selStepIdx].durSec} s`,
-            () => {
-              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-              this.updateCurStep(s.target, s.durSec - 1, s.rampSec, s.cond, s.exitVal);
-            },
-            () => {
-              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-              this.updateCurStep(s.target, s.durSec + 1, s.rampSec, s.cond, s.exitVal);
-            }
-          )
-
-          // 缓升
-          this.stepperRow(
-            '缓升时间 (s)',
-            `${this.steps[this.selStepIdx].rampSec} s`,
-            () => {
-              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-              this.updateCurStep(s.target, s.durSec, s.rampSec - 1, s.cond, s.exitVal);
-            },
-            () => {
-              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-              this.updateCurStep(s.target, s.durSec, s.rampSec + 1, s.cond, s.exitVal);
-            }
-          )
-
-          // 退出条件
-          Row({ space: 6 }) {
-            Text('下步条件').fontSize(12).fontColor(this.t().muted)
-            Blank()
-            Text('按时间')
-              .fontSize(11).fontColor(this.steps[this.selStepIdx].cond === 0 ? this.t().onBrand : this.t().ink)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .backgroundColor(this.steps[this.selStepIdx].cond === 0 ? this.t().brand : this.t().field)
-              .borderRadius(10)
-              .onClick(() => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 0, 0);
-              })
-            Text('按重量')
-              .fontSize(11).fontColor(this.steps[this.selStepIdx].cond === 1 ? this.t().onBrand : this.t().ink)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .backgroundColor(this.steps[this.selStepIdx].cond === 1 ? this.t().brand : this.t().field)
-              .borderRadius(10)
-              .onClick(() => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 1, s.cond === 1 && s.exitVal >= 3 ? s.exitVal : 36);
-              })
-            if (this.mode === 0) {
-              Text('按流量')
-                .fontSize(11).fontColor(this.steps[this.selStepIdx].cond === 3 ? this.t().onBrand : this.t().ink)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .backgroundColor(this.steps[this.selStepIdx].cond === 3 ? this.t().brand : this.t().field)
-                .borderRadius(10)
-                .onClick(() => {
-                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                  this.updateCurStep(s.target, s.durSec, s.rampSec, 3, s.cond === 3 && s.exitVal >= 1 ? s.exitVal : 2.0);
-                })
-            } else {
-              Text('按压力')
-                .fontSize(11).fontColor(this.steps[this.selStepIdx].cond === 2 ? this.t().onBrand : this.t().ink)
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .backgroundColor(this.steps[this.selStepIdx].cond === 2 ? this.t().brand : this.t().field)
-                .borderRadius(10)
-                .onClick(() => {
-                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                  this.updateCurStep(s.target, s.durSec, s.rampSec, 2, s.cond === 2 && s.exitVal >= 1 ? s.exitVal : 6.0);
-                })
-            }
-          }.width('100%')
-
-          if (this.steps[this.selStepIdx].cond === 1) {
-            this.stepperRow(
-              '退出液重 (g)',
-              `${Math.round(this.steps[this.selStepIdx].exitVal)} g`,
-              () => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 1, Math.max(3, Math.round(s.exitVal) - 1));
-              },
-              () => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 1, Math.min(250, Math.round(s.exitVal) + 1));
+        // 步骤翻页 + 居中实时读数 + 增删（对标 Web）
+        Row({ space: 6 }) {
+          Text('‹')
+            .fontSize(18).fontWeight(FontWeight.Bold)
+            .fontColor(this.selStepIdx > 0 ? this.t().ink : this.t().faint)
+            .width(30).height(30).textAlign(TextAlign.Center)
+            .backgroundColor(this.t().field).borderRadius(15)
+            .onClick(() => {
+              if (this.selStepIdx > 0) {
+                this.selStepIdx = this.selStepIdx - 1;
               }
+            })
+          Column({ space: 1 }) {
+            Text(`步骤 ${this.selStepIdx + 1} / ${this.steps.length}`)
+              .fontSize(11).fontColor(this.t().muted)
+            Text(
+              `${this.steps[this.selStepIdx].target.toFixed(1)} ${this.mode === 1 ? 'ml/s' : 'bar'} · ${this.steps[this.selStepIdx].durSec} s` +
+              (this.steps[this.selStepIdx].rampSec > 0 ? ` · 缓升 ${this.steps[this.selStepIdx].rampSec}s` : '')
             )
-          } else if (this.steps[this.selStepIdx].cond === 2) {
-            this.stepperRow(
-              '退出压力 (bar)',
-              `${this.steps[this.selStepIdx].exitVal.toFixed(1)} bar`,
-              () => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 2, Math.max(1.0, Math.round((s.exitVal - 0.5) * 10) / 10));
-              },
-              () => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 2, Math.min(12.0, Math.round((s.exitVal + 0.5) * 10) / 10));
-              }
-            )
-          } else if (this.steps[this.selStepIdx].cond === 3) {
-            this.stepperRow(
-              '退出流量 (ml/s)',
-              `${this.steps[this.selStepIdx].exitVal.toFixed(1)} ml/s`,
-              () => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 3, Math.max(1.0, Math.round((s.exitVal - 0.2) * 10) / 10));
-              },
-              () => {
-                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
-                this.updateCurStep(s.target, s.durSec, s.rampSec, 3, Math.min(9.4, Math.round((s.exitVal + 0.2) * 10) / 10));
-              }
-            )
+              .fontSize(14).fontWeight(FontWeight.Bold)
+              .fontColor(this.mode === 1 ? '#38BDF8' : this.t().brand)
           }
+          .layoutWeight(1).alignItems(HorizontalAlign.Center)
+          Text('›')
+            .fontSize(18).fontWeight(FontWeight.Bold)
+            .fontColor(this.selStepIdx < this.steps.length - 1 ? this.t().ink : this.t().faint)
+            .width(30).height(30).textAlign(TextAlign.Center)
+            .backgroundColor(this.t().field).borderRadius(15)
+            .onClick(() => {
+              if (this.selStepIdx < this.steps.length - 1) {
+                this.selStepIdx = this.selStepIdx + 1;
+              }
+            })
+          Text('✕')
+            .fontSize(12).fontWeight(FontWeight.Bold)
+            .fontColor(this.steps.length > 1 ? this.t().warn : this.t().faint)
+            .width(28).height(28).textAlign(TextAlign.Center)
+            .backgroundColor(this.t().field).borderRadius(14)
+            .onClick(() => this.removeCurStep())
+          Text('＋')
+            .fontSize(14).fontWeight(FontWeight.Bold)
+            .fontColor(this.steps.length < 5 ? this.t().brand : this.t().faint)
+            .width(28).height(28).textAlign(TextAlign.Center)
+            .backgroundColor(this.t().field).borderRadius(14)
+            .onClick(() => this.addStep())
+        }.width('100%')
+
+        // 快捷压力 / 流速预设芯片（一键调压）
+        Row({ space: 6 }) {
+          ForEach(this.mode === 1 ? FLOW_PRESETS : PRESSURE_PRESETS, (pv: number) => {
+            Text(this.mode === 1 ? `${pv.toFixed(1)} ml/s` : `${pv} bar`)
+              .fontSize(11.5)
+              .fontWeight(Math.abs(this.steps[this.selStepIdx].target - pv) < 0.05 ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(Math.abs(this.steps[this.selStepIdx].target - pv) < 0.05 ? this.t().onBrand : this.t().ink)
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .backgroundColor(
+                Math.abs(this.steps[this.selStepIdx].target - pv) < 0.05
+                  ? (this.mode === 1 ? '#38BDF8' : this.t().brand)
+                  : this.t().field
+              )
+              .borderRadius(12)
+              .onClick(() => {
+                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                this.updateCurStep(pv, s.durSec, s.rampSec, s.cond, s.exitVal);
+              })
+          }, (pv: number) => `${this.mode}_${pv}_${this.steps[this.selStepIdx].target}`)
         }
-        .width('100%')
-        .padding(10)
-        .backgroundColor(this.t().soft)
-        .borderRadius(10)
+        .width('100%').justifyContent(FlexAlign.Center)
+
+        // 紧凑 3 列微调卡（目标压力/流速 | 阶段时长 | 缓升时间）
+        Row({ space: 6 }) {
+          Column({ space: 4 }) {
+            Text(this.mode === 1 ? '目标流速' : '目标压力').fontSize(10.5).fontColor(this.t().muted)
+            Row({ space: 4 }) {
+              Text('−')
+                .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .width(24).height(24).textAlign(TextAlign.Center)
+                .backgroundColor(this.t().field).borderRadius(6)
+                .onClick(() => {
+                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                  this.updateCurStep(s.target - (this.mode === 1 ? 0.2 : 0.5), s.durSec, s.rampSec, s.cond, s.exitVal);
+                })
+              Text(this.steps[this.selStepIdx].target.toFixed(1))
+                .fontSize(13).fontWeight(FontWeight.Bold)
+                .fontColor(this.mode === 1 ? '#38BDF8' : this.t().brand)
+                .layoutWeight(1).textAlign(TextAlign.Center)
+              Text('+')
+                .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .width(24).height(24).textAlign(TextAlign.Center)
+                .backgroundColor(this.t().field).borderRadius(6)
+                .onClick(() => {
+                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                  this.updateCurStep(s.target + (this.mode === 1 ? 0.2 : 0.5), s.durSec, s.rampSec, s.cond, s.exitVal);
+                })
+            }.width('100%')
+          }
+          .layoutWeight(1).padding(7).backgroundColor(this.t().soft).borderRadius(9)
+
+          Column({ space: 4 }) {
+            Text('阶段时长').fontSize(10.5).fontColor(this.t().muted)
+            Row({ space: 4 }) {
+              Text('−')
+                .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .width(24).height(24).textAlign(TextAlign.Center)
+                .backgroundColor(this.t().field).borderRadius(6)
+                .onClick(() => {
+                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                  this.updateCurStep(s.target, s.durSec - 1, s.rampSec, s.cond, s.exitVal);
+                })
+              Text(`${this.steps[this.selStepIdx].durSec}s`)
+                .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .layoutWeight(1).textAlign(TextAlign.Center)
+              Text('+')
+                .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .width(24).height(24).textAlign(TextAlign.Center)
+                .backgroundColor(this.t().field).borderRadius(6)
+                .onClick(() => {
+                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                  this.updateCurStep(s.target, s.durSec + 1, s.rampSec, s.cond, s.exitVal);
+                })
+            }.width('100%')
+          }
+          .layoutWeight(1).padding(7).backgroundColor(this.t().soft).borderRadius(9)
+
+          Column({ space: 4 }) {
+            Text('缓升时间').fontSize(10.5).fontColor(this.t().muted)
+            Row({ space: 4 }) {
+              Text('−')
+                .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .width(24).height(24).textAlign(TextAlign.Center)
+                .backgroundColor(this.t().field).borderRadius(6)
+                .onClick(() => {
+                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                  this.updateCurStep(s.target, s.durSec, s.rampSec - 1, s.cond, s.exitVal);
+                })
+              Text(`${this.steps[this.selStepIdx].rampSec}s`)
+                .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .layoutWeight(1).textAlign(TextAlign.Center)
+              Text('+')
+                .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                .width(24).height(24).textAlign(TextAlign.Center)
+                .backgroundColor(this.t().field).borderRadius(6)
+                .onClick(() => {
+                  const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                  this.updateCurStep(s.target, s.durSec, s.rampSec + 1, s.cond, s.exitVal);
+                })
+            }.width('100%')
+          }
+          .layoutWeight(1).padding(7).backgroundColor(this.t().soft).borderRadius(9)
+        }.width('100%')
+
+        // 退出条件 3-Tab 分段条 + 说明
+        Row({ space: 4 }) {
+          Text('按时间')
+            .fontSize(11.5).fontWeight(this.steps[this.selStepIdx].cond === 0 ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.steps[this.selStepIdx].cond === 0 ? this.t().onBrand : this.t().ink)
+            .height(28).layoutWeight(1).textAlign(TextAlign.Center)
+            .backgroundColor(this.steps[this.selStepIdx].cond === 0 ? (this.mode === 1 ? '#38BDF8' : this.t().brand) : this.t().field)
+            .borderRadius(8)
+            .onClick(() => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 0, 0);
+            })
+          Text('按重量 g')
+            .fontSize(11.5).fontWeight(this.steps[this.selStepIdx].cond === 1 ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.steps[this.selStepIdx].cond === 1 ? this.t().onBrand : this.t().ink)
+            .height(28).layoutWeight(1).textAlign(TextAlign.Center)
+            .backgroundColor(this.steps[this.selStepIdx].cond === 1 ? (this.mode === 1 ? '#38BDF8' : this.t().brand) : this.t().field)
+            .borderRadius(8)
+            .onClick(() => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 1, s.cond === 1 && s.exitVal >= 3 ? s.exitVal : 18);
+            })
+          if (this.mode === 0) {
+            Text('按流量 ml/s')
+              .fontSize(11.5).fontWeight(this.steps[this.selStepIdx].cond === 3 ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.steps[this.selStepIdx].cond === 3 ? this.t().onBrand : this.t().ink)
+              .height(28).layoutWeight(1).textAlign(TextAlign.Center)
+              .backgroundColor(this.steps[this.selStepIdx].cond === 3 ? this.t().brand : this.t().field)
+              .borderRadius(8)
+              .onClick(() => {
+                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                this.updateCurStep(s.target, s.durSec, s.rampSec, 3, s.cond === 3 && s.exitVal >= 1 ? s.exitVal : 2.0);
+              })
+          } else {
+            Text('按压力 bar')
+              .fontSize(11.5).fontWeight(this.steps[this.selStepIdx].cond === 2 ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.steps[this.selStepIdx].cond === 2 ? this.t().onBrand : this.t().ink)
+              .height(28).layoutWeight(1).textAlign(TextAlign.Center)
+              .backgroundColor(this.steps[this.selStepIdx].cond === 2 ? '#38BDF8' : this.t().field)
+              .borderRadius(8)
+              .onClick(() => {
+                const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+                this.updateCurStep(s.target, s.durSec, s.rampSec, 2, s.cond === 2 && s.exitVal >= 1 ? s.exitVal : 4.0);
+              })
+          }
+        }.width('100%')
+
+        if (this.steps[this.selStepIdx].cond === 1) {
+          this.stepperRow(
+            '退出液重（先到为准）',
+            `${Math.round(this.steps[this.selStepIdx].exitVal)} g`,
+            () => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 1, Math.max(3, Math.round(s.exitVal) - 1));
+            },
+            () => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 1, Math.min(250, Math.round(s.exitVal) + 1));
+            }
+          )
+        } else if (this.steps[this.selStepIdx].cond === 2) {
+          this.stepperRow(
+            '退出压力（先到为准）',
+            `${this.steps[this.selStepIdx].exitVal.toFixed(1)} bar`,
+            () => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 2, Math.max(1.0, Math.round((s.exitVal - 0.2) * 10) / 10));
+            },
+            () => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 2, Math.min(12.0, Math.round((s.exitVal + 0.2) * 10) / 10));
+            }
+          )
+        } else if (this.steps[this.selStepIdx].cond === 3) {
+          this.stepperRow(
+            '退出流量（先到为准）',
+            `${this.steps[this.selStepIdx].exitVal.toFixed(1)} ml/s`,
+            () => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 3, Math.max(1.0, Math.round((s.exitVal - 0.2) * 10) / 10));
+            },
+            () => {
+              const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
+              this.updateCurStep(s.target, s.durSec, s.rampSec, 3, Math.min(9.4, Math.round((s.exitVal + 0.2) * 10) / 10));
+            }
+          )
+        } else {
+          Text(this.exitConditionDesc(0))
+            .fontSize(11).fontColor(this.t().faint).width('100%').textAlign(TextAlign.Center)
+        }
       }
     }
     .width('100%')
@@ -906,10 +1323,7 @@ export struct ProfileEditorSheet {
             .borderRadius(12)
           }
 
-          // 1. 实时曲线预览
-          this.curvePreviewCard()
-
-          // 2. 名称与模式
+          // 1. 名称与模式
           Column({ space: 8 }) {
             Row() {
               Text('方案名称').fontSize(12).fontColor(this.t().muted)
@@ -1018,14 +1432,15 @@ export struct ProfileEditorSheet {
           .border({ width: 1, color: this.t().line })
           .borderRadius(12)
 
-          // 4. 分段曲线编辑
-          this.stepEditorCard()
+          // 3. 交互式曲线与分段编辑（紧贴一起，拖动滑标/点预设芯片即时可见）
+          this.curveAndStepCard()
         }
         .width('100%')
         .padding({ left: 14, right: 14, bottom: 16 })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)
+      .enableScrollInteraction(!this.curveDragging)
 
       // 底部操作栏
       Column({ space: 6 }) {
