@@ -211,7 +211,8 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
       const lum: number = (pixels[pIdx] * 77 + pixels[pIdx + 1] * 150 + pixels[pIdx + 2] * 29) >> 8;
       if (lum < 165) {
         blackDots++;
-        const dotIdx: number = 32 + (PRINTHEAD_DOTS - 1 - y);
+        // PT-P300BT 光栅顺序等价于 "-rotate 90 -flop"，因此 y 直接顺序映射到 32..95（不再倒序）
+        const dotIdx: number = 32 + y;
         const byteIdx: number = dotIdx >> 3;
         const bitMask: number = 1 << (7 - (dotIdx & 7));
         row[byteIdx] |= bitMask;
