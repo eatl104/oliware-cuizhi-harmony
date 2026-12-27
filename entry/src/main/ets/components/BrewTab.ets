@@ -4,15 +4,15 @@
  */
 import { common } from '@kit.AbilityKit';
 import {
-  Bean, BeanBatch, CmpRow, COMMON_TASTE, CURVES, DEFECTS, DEFAULT_BASE, FLAVORS, FlavorGroup,
-  FlowSample, OliwareProfileItem, RAMPS, ScreenProfile, Seg, SENS, SensorDef, sensorOf, Sensory, Shot,
-  Snapshot, Taster, Theme, themeOf, TRIGS, zeroSensory
+  Bean, BeanBatch, CmpRow, COMMON_TASTE, DEFECTS, DEFAULT_BASE, FLAVORS, FlavorGroup,
+  FlowSample, OliwareProfileItem, ScreenProfile, Seg, SENS, SensorDef, sensorOf, Sensory, Shot,
+  Snapshot, Taster, Theme, themeOf, zeroSensory
 } from '../model/Model';
 import {
   activeBatchOf, ageOn, compareRows, copyFlowSamples, copyScreenProfile, copySeg, copySnapshot,
   decodePre, derive, diffLabelOf, dispProfileName, encodePre, inferModeFromProfile,
   MachineProfileAutoFill, mapMachineProfileToParams, modeKind, num, ParsedOliwareShot,
-  preBarHint, preShort, segBrief, segDefaults, shotRow, snapRow, uuid
+  preShort, segBrief, segDefaults, shotRow, snapRow, uuid
 } from '../model/Logic';
 import {
   BackupShotOption, fetchOliwareShotList, fetchOliwareShotProfile,
@@ -120,7 +120,6 @@ export struct BrewTab {
   @State fOpMode: string = '预设分段';
   @State fSegKind: string = 'pressure';
   @State segs: Seg[] = [];
-  @State segRev: number = 0;
   @State tags: string[] = [];
   @State star: number = 0;
   @State sensory: Sensory = zeroSensory();
@@ -138,7 +137,6 @@ export struct BrewTab {
   @State syncedProfileLabel: string = '';
   @State desiredProfileName: string = '';
   @State desiredProfileRev: number = 0;
-  @State advOpen: boolean = false;
   @State tasteOpen: boolean = false;
   @State sensoryOpen: boolean = false;
   private syncedProfile: OliwareProfileItem | null = null;
@@ -401,7 +399,6 @@ export struct BrewTab {
     this.fSegKind = s.segKind || 'pressure';
     this.segs = (s.segs && s.segs.length > 0 ? s.segs : segDefaults(this.presetId, s.mode))
       .map((x: Seg): Seg => copySeg(x));
-    this.segRev = this.segRev + 1;
   }
 
   private applyShot(r: Shot): void {
@@ -426,7 +423,6 @@ export struct BrewTab {
     this.fOpMode = r.opMode || '预设分段';
     this.segs = (r.segs && r.segs.length > 0 ? r.segs : segDefaults(this.presetId, r.mode))
       .map((x: Seg): Seg => copySeg(x));
-    this.segRev = this.segRev + 1;
     this.tags = (r.taste || []).slice();
     this.star = r.star || 0;
     this.sensory = r.sensory ? r.sensory : zeroSensory();
@@ -524,53 +520,6 @@ export struct BrewTab {
       return `相对${lab}：${fname} ${ch[0].a || '空'} → ${ch[0].b || '空'}（仅 1 项，好判断）`;
     }
     return `⚠ 相对${lab}同时改了 ${ch.length} 项，建议只动一个`;
-  }
-
-  private setSeg(i: number, key: string, v: string): void {
-    const list: Seg[] = this.segs.map((s: Seg): Seg => copySeg(s));
-    if (i < 0 || i >= list.length) {
-      return;
-    }
-    let cur: string = list[i].sug;
-    if (key === 'p') { cur = list[i].p; }
-    else if (key === 'flow') { cur = list[i].flow; }
-    else if (key === 'until') { cur = list[i].until; }
-    else if (key === 'trig') { cur = list[i].trig; }
-    if (cur === v) {
-      return;
-    }
-    if (key === 'p') { list[i].p = v; }
-    else if (key === 'flow') { list[i].flow = v; }
-    else if (key === 'until') { list[i].until = v; }
-    else if (key === 'trig') {
-      list[i].trig = v;
-      list[i].until = '';
-      list[i].sug = '';
-    } else if (key === 'sug') {
-      list[i].sug = v;
-    }
-    this.segs = list;
-  }
-
-  private addSeg(): void {
-    const s: Seg = {
-      p: this.fSegKind === 'pressure' ? '9' : '',
-      flow: this.fSegKind === 'flow' ? '2' : '',
-      until: '',
-      trig: '手动切换',
-      sug: '',
-      sugUnit: 's'
-    };
-    this.segs = [...this.segs, s];
-  }
-
-  private delSeg(i: number): void {
-    if (this.segs.length <= 1) {
-      this.segs = segDefaults(this.presetId, this.fMode);
-      this.segRev = this.segRev + 1;
-      return;
-    }
-    this.segs = this.segs.filter((s: Seg, idx: number): boolean => idx !== i);
   }
 
   private clearCapturedProfile(): void {
@@ -790,7 +739,6 @@ export struct BrewTab {
       }
       if (mapped.segs.length > 0) {
         this.segs = mapped.segs.map((s: Seg): Seg => copySeg(s));
-        this.segRev = this.segRev + 1;
       }
       this.syncedFromMachine = true;
       this.syncedProfileLabel = dispProfileName(profile.name, this.profileAliases);
@@ -980,203 +928,6 @@ export struct BrewTab {
       }
     }
     .cardBox(this.t().card, this.t().line)
-  }
-
-  @Builder
-  advancedCard() {
-    Column() {
-      this.cardTitle('萃取细节', '按需填')
-      if (this.fPreMode !== '无') {
-        Row({ space: 8 }) {
-          Column() {
-            Text('预浸压力 bar（选填）').tinyText(this.t().muted).margin({ bottom: 3 })
-            TextInput({ text: this.fPreBar })
-              .type(InputType.NUMBER_DECIMAL)
-              .height(36).fontSize(14).fontColor(this.t().ink)
-              .backgroundColor(this.t().field).borderRadius(7)
-              .padding({ left: 8, right: 8 })
-              .onChange((v: string) => { this.fPreBar = v; })
-          }
-          .layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Column() {
-            Text('预浸流速 ml/s（选填）').tinyText(this.t().muted).margin({ bottom: 3 })
-            TextInput({ text: this.fPreFlow })
-              .type(InputType.NUMBER_DECIMAL)
-              .height(36).fontSize(14).fontColor(this.t().ink)
-              .backgroundColor(this.t().field).borderRadius(7)
-              .padding({ left: 8, right: 8 })
-              .onChange((v: string) => { this.fPreFlow = v; })
-          }
-          .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        }
-        .width('100%')
-        Text(preBarHint(this.hasCurrentBean ? this.currentBeanRoast : '中烘', this.fPreMode))
-          .tinyText(this.t().ok).margin({ top: 6 })
-        Text('预浸档位和数值在上方「基础参数」里，默认沿用上次填的。')
-          .tinyText(this.t().faint).margin({ top: 2 })
-      }
-      Row({ space: 8 }) {
-        Column() {
-          Text('建压速度').tinyText(this.t().muted).margin({ bottom: 3 })
-          Select(RAMPS.map((x: string): SelectOption => { return { value: x }; }))
-            .selected(RAMPS.indexOf(this.fRamp))
-            .value(this.fRamp)
-            .height(36).font({ size: 13 }).fontColor(this.t().ink)
-            .onSelect((i: number) => { this.fRamp = RAMPS[i]; })
-        }
-        .layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Column() {
-          Text('磨豆机转速 RPM（选填）').tinyText(this.t().muted).margin({ bottom: 3 })
-          TextInput({ text: this.fRpm })
-            .type(InputType.NUMBER_DECIMAL)
-            .height(36).fontSize(14).fontColor(this.t().ink)
-            .backgroundColor(this.t().field).borderRadius(7)
-            .padding({ left: 8, right: 8 })
-            .onChange((v: string) => { this.fRpm = v; })
-        }
-        .layoutWeight(1).alignItems(HorizontalAlign.Start)
-      }
-      .width('100%').margin({ top: 10 })
-
-      Column() {
-        Text('研磨度备注（本机有效）').tinyText(this.t().muted).margin({ bottom: 3 })
-        TextInput({ text: this.fGrindNote })
-          .height(36).fontSize(14).fontColor(this.t().ink)
-          .backgroundColor(this.t().field).borderRadius(7)
-          .padding({ left: 8, right: 8 })
-          .onChange((v: string) => { this.fGrindNote = v; })
-      }
-      .width('100%').alignItems(HorizontalAlign.Start).margin({ top: 8 })
-
-      Text('其它（手动过程 / 水质 / 粉饼等，写一句即可）')
-        .tinyText(this.t().muted).margin({ top: 10 })
-      TextArea({ text: this.fMisc, placeholder: '例：纯净水；WDT+布粉；布粉均匀无结块' })
-        .height(64).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
-        .backgroundColor(this.t().field).borderRadius(7)
-        .onChange((v: string) => { this.fMisc = v; })
-    }
-    .cardBox(this.t().card, this.t().line)
-
-    if (modeKind(this.presetId, this.fMode) === 'presetCurve') {
-      Column() {
-        this.cardTitle('机器内置曲线', '本机自带，无需分段')
-        Text('曲线形状由机器决定，这里只记录名称。').tinyText(this.t().faint)
-        TextInput({ text: this.fCurve, placeholder: '如：经典浓缩 / E61曲线' })
-          .height(38).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
-          .backgroundColor(this.t().field).borderRadius(7)
-          .margin({ top: 8 })
-          .onChange((v: string) => { this.fCurve = v; })
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(CURVES, (c: string) => {
-            this.chipBtn(c, this.fCurve === c, () => { this.fCurve = c; })
-          }, (c: string) => c)
-        }
-        .width('100%').margin({ top: 8 })
-      }
-      .cardBox(this.t().card, this.t().line)
-    }
-
-    if (modeKind(this.presetId, this.fMode) === 'pressure' || modeKind(this.presetId, this.fMode) === 'flow') {
-      Column() {
-        Row() {
-          Text('分段设定').fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Blank()
-          Text(`${this.fMode} · ${this.segs.length} 段 · ${this.fSegKind === 'flow' ? '变流' : '变压'}`)
-            .tinyText(this.t().faint)
-        }
-        .width('100%').margin({ bottom: 9 })
-
-        Row() {
-          Text('操作方式').tinyText(this.t().muted)
-          Blank()
-          Select([{ value: '预设分段' }, { value: '手动实时' }])
-            .selected(this.fOpMode === '手动实时' ? 1 : 0)
-            .value(this.fOpMode)
-            .height(32).font({ size: 12 }).fontColor(this.t().ink)
-            .onSelect((i: number) => {
-              this.fOpMode = i === 1 ? '手动实时' : '预设分段';
-            })
-        }
-        .width('100%')
-
-        Text(this.fOpMode === '手动实时'
-          ? '手动实时：曲线不可存，仅供参考。过程写在上方「其它」栏。'
-          : '预设分段：逐段填设定值与截止。')
-          .tinyText(this.t().faint).margin({ top: 4, bottom: 8 })
-
-        if (this.fOpMode !== '手动实时') {
-          ForEach(this.segs, (s: Seg, i: number) => {
-            Column() {
-              Row() {
-                Text(`第 ${i + 1} 段`).fontSize(12.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-                Blank()
-                Text('删除这段').fontSize(11.5).fontColor(this.t().danger)
-                  .onClick(() => this.delSeg(i))
-              }
-              .width('100%')
-
-              Row({ space: 8 }) {
-                Column() {
-                  Text(this.fSegKind === 'flow' ? '目标流速 ml/s（设定）' : '压力 bar（设定）')
-                    .tinyText(this.t().muted).margin({ bottom: 3 })
-                  TextInput({ text: this.fSegKind === 'flow' ? s.flow : s.p })
-                    .type(InputType.NUMBER_DECIMAL)
-                    .height(36).fontSize(14).fontColor(this.t().ink)
-                    .backgroundColor(this.t().field).borderRadius(7)
-                    .padding({ left: 8, right: 8 })
-                    .onChange((v: string) => this.setSeg(i, this.fSegKind === 'flow' ? 'flow' : 'p', v))
-                }
-                .layoutWeight(1).alignItems(HorizontalAlign.Start)
-
-                Column() {
-                  Text('截止方式').tinyText(this.t().muted).margin({ bottom: 3 })
-                  Select(TRIGS.map((x: string): SelectOption => { return { value: x }; }))
-                    .selected(TRIGS.indexOf(s.trig))
-                    .value(s.trig)
-                    .height(36).font({ size: 12 }).fontColor(this.t().ink)
-                    .onSelect((j: number) => this.setSeg(i, 'trig', TRIGS[j]))
-                }
-                .layoutWeight(1).alignItems(HorizontalAlign.Start)
-              }
-              .width('100%').margin({ top: 6 })
-
-              if (s.trig === '到液量' || s.trig === '到时间') {
-                Column() {
-                  Text(s.trig === '到液量' ? '截止液量 ml' : '截止时间 s').tinyText(this.t().muted).margin({ bottom: 3 })
-                  TextInput({ text: s.until })
-                    .type(InputType.NUMBER_DECIMAL)
-                    .height(36).fontSize(14).fontColor(this.t().ink)
-                    .backgroundColor(this.t().field).borderRadius(7)
-                    .padding({ left: 8, right: 8 })
-                    .onChange((v: string) => this.setSeg(i, 'until', v))
-                }
-                .width('100%').alignItems(HorizontalAlign.Start).margin({ top: 6 })
-              } else {
-                Column() {
-                  Text('截止建议（选填，s 或 ml）').tinyText(this.t().muted).margin({ bottom: 3 })
-                  TextInput({ text: s.sug, placeholder: '可不填' })
-                    .height(36).fontSize(14).fontColor(this.t().ink)
-                    .backgroundColor(this.t().field).borderRadius(7)
-                    .padding({ left: 8, right: 8 })
-                    .onChange((v: string) => this.setSeg(i, 'sug', v))
-                }
-                .width('100%').alignItems(HorizontalAlign.Start).margin({ top: 6 })
-              }
-            }
-            .padding(9)
-            .border({ width: 1, color: this.t().line })
-            .borderRadius(8)
-            .margin({ bottom: 8 })
-          }, (s: Seg, i: number) => `${this.segRev}-${i}-${s.trig}`)
-
-          Button('＋ 添加一段')
-            .softBtn(this.t().soft, this.t().brand, this.t().line)
-            .width('100%')
-            .onClick(() => this.addSeg())
-        }
-      }
-      .cardBox(this.t().card, this.t().line)
-    }
   }
 
   private tasteSummaryLabel(): string {
@@ -1646,7 +1397,6 @@ export struct BrewTab {
                   this.fOpMode = '预设分段';
                 }
                 this.segs = segDefaults(this.presetId, m).map((s: Seg): Seg => copySeg(s));
-                this.segRev = this.segRev + 1;
                 this.onToast(`已切到「${m}」`);
               })
           }
@@ -1715,7 +1465,7 @@ export struct BrewTab {
                 .onChange((v: string) => { this.fPressure = v; })
             }
             .layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Text('恒压/恒流填这里；变压/变流在下方「进阶」里逐段填')
+            Text('连机方案自动同步，手动输入仅用于覆写')
               .tinyText(this.t().faint).layoutWeight(1.2)
           }
           .width('100%').margin({ top: 8 })
@@ -1885,7 +1635,6 @@ export struct BrewTab {
               this.fOpMode = '预设分段';
             }
             this.segs = segDefaults(this.presetId, m).map((s: Seg): Seg => copySeg(s));
-            this.segRev = this.segRev + 1;
             this.onToast(`已切到「${m}」`);
           })
       }
@@ -1970,17 +1719,6 @@ export struct BrewTab {
 
   @Builder
   bottomActionsSection() {
-    if (this.manualParamsOpen) {
-      Button(this.advOpen ? '▾ 收起进阶' : '▸ 展开进阶（预浸压力 / 分段变压变流）')
-        .softBtn(this.t().soft, this.t().brand, this.t().line)
-        .width('100%').margin({ bottom: 10 })
-        .onClick(() => { this.advOpen = !this.advOpen; })
-
-      if (this.advOpen) {
-        this.advancedCard()
-      }
-    }
-
     Button(this.tasteOpen ? '▾ 收起风味与品鉴' : this.tasteSummaryLabel())
       .softBtn(this.t().soft, this.t().brand, this.t().line)
       .width('100%').margin({ bottom: 10 })
@@ -2024,14 +1762,6 @@ export struct BrewTab {
               Column() {
                 this.beanCard()
                 this.diffCompareSection()
-
-                Button(this.advOpen ? '▾ 收起进阶（预浸压力 / 分段变压变流）' : '▸ 进阶：预浸压力 / 分段变压变流')
-                  .softBtn(this.t().soft, this.t().brand, this.t().line)
-                  .width('100%').margin({ top: 2, bottom: 10 })
-                  .onClick(() => { this.advOpen = !this.advOpen; })
-                if (this.advOpen) {
-                  this.advancedCard()
-                }
 
                 Button(this.tasteOpen ? '▾ 收起风味与品鉴' : this.tasteSummaryLabel())
                   .softBtn(this.t().soft, this.t().brand, this.t().line)
