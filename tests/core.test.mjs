@@ -687,4 +687,41 @@ describe('机内萃取方案解析（GET /api/profiles）与自动填充映射',
     assert.equal(norm.beans[0].defaultProfile, 'Bloom');
     assert.equal(norm.beans[1].defaultProfile, undefined);
   });
+
+  it('保存方式/自定义养豆期与规则生效，常温不叠加 storageExtraDays', () => {
+    let draft = DraftMod.newBeanDraft(false);
+    draft = DraftMod.draftSetField(draft, 'name', '测试豆');
+    draft = DraftMod.draftSetField(draft, 'roast', '浅烘');
+    draft = DraftMod.draftSetField(draft, 'date', '2026-12-01');
+    draft = DraftMod.draftSetField(draft, 'storageMode', '冷藏');
+    draft = DraftMod.draftSetField(draft, 'storageExtra', '20');
+    draft = DraftMod.draftSetField(draft, 'restMin', '5');
+    draft = DraftMod.draftSetField(draft, 'restMax', '30');
+    const bean = DraftMod.buildBeanFromDraft(draft, undefined, null);
+    assert.equal(bean.storageMode, '冷藏');
+    assert.equal(bean.storageExtraDays, 20);
+    assert.equal(bean.restMinDays, 5);
+    assert.equal(bean.restMaxDays, 30);
+    const win = Logic.effectiveRestWindow(bean, {});
+    assert.equal(win.min, 5);
+    assert.equal(win.max, 50);
+
+    draft = DraftMod.draftSetField(draft, 'storageMode', '常温');
+    const normal = DraftMod.buildBeanFromDraft(draft, undefined, null);
+    assert.equal(normal.storageMode, undefined);
+    assert.equal(normal.storageExtraDays, undefined);
+    assert.equal(Logic.effectiveRestWindow(normal, {}).max, 30);
+
+    const rules = { 'brand:测试烘焙': { min: 10, max: 20 }, 'roast:浅烘': { min: 3, max: 8 } };
+    const ruleBean = { ...normal, brand: '测试烘焙' };
+    const ruleWin = Logic.effectiveRestWindow(ruleBean, rules);
+    assert.equal(ruleWin.min, 5);
+    assert.equal(ruleWin.max, 30);
+  });
+
+  it('addDaysIso 与分装克重计算边界', () => {
+    assert.equal(Logic.addDaysIso('2026-12-01', 30), '2026-12-31');
+    assert.equal(Logic.addDaysIso('2026-02-28', 1), '2026-03-01');
+    assert.equal(Logic.addDaysIso('', 5), '');
+  });
 });

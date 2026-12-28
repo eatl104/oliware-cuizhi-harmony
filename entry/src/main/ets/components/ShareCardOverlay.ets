@@ -22,10 +22,10 @@ const TAG: string = 'CuizhiShareCard';
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
   .height(36)
-  .fontSize(12.5)
+  .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(10)
+  .borderRadius(18)
   .border({ width: 1, color: line })
 }
 
@@ -430,7 +430,7 @@ export struct ShareCardOverlay {
             Button(this.scanBusy ? '正在识别屏幕曲线…' :
               (this.shot.screenProfile ? '重新识别屏幕曲线' : '从照片提取曲线'))
               .softBtn(this.t().okbg, this.t().ok, this.t().line)
-              .width('100%').height(38).margin({ bottom: 8 })
+              .width('100%').height(36).margin({ bottom: 8 })
               .enabled(!this.scanBusy)
               .onClick(() => this.handleRescan())
           }

@@ -42,11 +42,11 @@ function tinyText(muted: string) {
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
-  .height(36)
-  .fontSize(13)
+  .height(44)
+  .fontSize(13.5)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(8)
+  .borderRadius(22)
   .border({ width: 1, color: line })
 }
 
@@ -285,8 +285,8 @@ export struct BeanFormSheet {
 
   @Builder
   fieldRow(key: string, label: string, ph: string, numeric: boolean) {
-    Row({ space: 10 }) {
-      Text(label).fontSize(14).fontColor(this.t().ink).width(92)
+    Row({ space: this.isWide ? 8 : 10 }) {
+      Text(label).fontSize(14).fontColor(this.t().ink).width(this.isWide ? 80 : 92)
       TextInput({ text: draftGetField(this.draft, key), placeholder: ph })
         .type(numeric ? InputType.NUMBER_DECIMAL : InputType.Normal)
         .textAlign(TextAlign.End)
@@ -303,8 +303,8 @@ export struct BeanFormSheet {
 
   @Builder
   pickRow(key: string, label: string) {
-    Row({ space: 10 }) {
-      Text(label).fontSize(14).fontColor(this.t().ink).width(92)
+    Row({ space: this.isWide ? 8 : 10 }) {
+      Text(label).fontSize(14).fontColor(this.t().ink).width(this.isWide ? 80 : 92)
       Select(draftOptions(key, this.modes).map((x: string): SelectOption => {
         return { value: x };
       }))
@@ -446,19 +446,23 @@ export struct BeanFormSheet {
         .fontSize(12).fontColor(this.t().muted).lineHeight(18)
         .width('100%').padding({ left: 14, right: 14, top: 8 })
 
-      Button(this.scanBusy ? '识别中…' : '扫描包装')
-        .softBtn(this.t().soft, this.t().brand, this.t().line)
-        .width('100%').height(44).fontSize(13.5)
-        .margin({ left: 14, right: 14, top: 12, bottom: 14 })
-        .enabled(!this.scanBusy)
-        .onClick(() => this.handleScanPhoto())
+      Row() {
+        Button(this.scanBusy ? '识别中…' : '扫描包装')
+          .softBtn(this.t().soft, this.t().brand, this.t().line)
+          .width('100%').height(44).fontSize(13.5)
+          .enabled(!this.scanBusy)
+          .onClick(() => this.handleScanPhoto())
+      }
+      .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 14 })
 
       if (this.scanSummary !== '') {
-        Text(this.scanSummary)
-          .fontSize(12).fontColor(this.t().ink).lineHeight(18)
-          .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
-          .margin({ left: 14, right: 14, bottom: 12 })
-          .backgroundColor(this.t().soft).borderRadius(10)
+        Row() {
+          Text(this.scanSummary)
+            .fontSize(12).fontColor(this.t().ink).lineHeight(18)
+            .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .backgroundColor(this.t().soft).borderRadius(10)
+        }
+        .width('100%').padding({ left: 14, right: 14, bottom: 12 })
       }
       if (this.scanRaw !== '') {
         Text(this.scanOpen ? '收起识别原文 ▲' : '查看识别原文 ▼')
@@ -469,11 +473,13 @@ export struct BeanFormSheet {
             this.scanOpen = !this.scanOpen;
           })
         if (this.scanOpen) {
-          Text(this.scanRaw)
-            .fontSize(11).fontColor(this.t().muted).lineHeight(16)
-            .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
-            .margin({ left: 14, right: 14, bottom: 14 })
-            .backgroundColor(this.t().field).borderRadius(10)
+          Row() {
+            Text(this.scanRaw)
+              .fontSize(11).fontColor(this.t().muted).lineHeight(16)
+              .width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .backgroundColor(this.t().field).borderRadius(10)
+          }
+          .width('100%').padding({ left: 14, right: 14, bottom: 14 })
         }
       }
     }
@@ -567,25 +573,28 @@ export struct BeanFormSheet {
       this.pickRow('life', '豆仓状态')
       this.rowDivider()
       Row({ space: 8 }) {
-        Column() {
+        Column({ space: 2 }) {
           Text('保存方式').fontSize(14).fontColor(this.t().ink)
-          Text('冷藏/冷冻自动延长赏味期').tinyText(this.t().faint).margin({ top: 2 })
+          Text('冷藏/冷冻延长赏味期').tinyText(this.t().faint).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Row({ space: 5 }) {
+        Row({ space: 4 }) {
           ForEach(STORAGE_MODES, (sm: string) => {
             Text(sm)
               .fontSize(12)
               .fontWeight((this.draft.storageMode || '常温') === sm ? FontWeight.Bold : FontWeight.Normal)
               .fontColor((this.draft.storageMode || '常温') === sm ? this.t().onBrand : this.t().ink)
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .height(36).padding({ left: 12, right: 12 })
+              .textAlign(TextAlign.Center)
               .backgroundColor((this.draft.storageMode || '常温') === sm ? this.t().brand : this.t().field)
-              .borderRadius(10)
+              .borderRadius(18)
+              .maxLines(1)
               .onClick(() => this.updateField('storageMode', sm))
           })
         }
+        .flexShrink(0)
       }
-      .width('100%').height(58).padding({ left: 14, right: 14 })
+      .width('100%').constraintSize({ minHeight: 58 }).padding({ left: 14, right: 14, top: 8, bottom: 8 })
       if ((this.draft.storageMode || '常温') !== '常温') {
         this.rowDivider()
         this.fieldRow('storageExtra', '延长赏味天数', (this.draft.storageMode === '冷冻' ? '默认 +90 天' : '默认 +14 天'), true)
@@ -606,8 +615,9 @@ export struct BeanFormSheet {
           .fontSize(13).fontColor(this.t().brand)
           .padding({ left: 10, right: 10, top: 7, bottom: 7 })
           .backgroundColor(this.t().soft).borderRadius(10)
+          .maxLines(1)
       }
-      .width('100%').height(58).padding({ left: 14, right: 14 })
+      .width('100%').constraintSize({ minHeight: 58 }).padding({ left: 14, right: 14, top: 8, bottom: 8 })
       this.rowDivider()
       Row() {
         Column() {
@@ -658,7 +668,7 @@ export struct BeanFormSheet {
 
         Button('＋ 登记复购新批次')
           .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .width('100%').height(42).fontSize(13)
+          .width('100%').height(44).fontSize(13.5)
           .onClick(() => {
             const cur: Bean | undefined = this.existingBean();
             if (cur !== undefined) {
@@ -929,23 +939,25 @@ export struct BeanFormSheet {
           this.fieldRow('time', '时间 s', '', true)
           this.rowDivider()
           this.pickRow('mode', '模式')
-          Button('用最满意一杯刷新基线')
-            .softBtn(this.t().soft, this.t().brand, this.t().line)
-            .width('100%').height(44).fontSize(12.5)
-            .margin({ left: 14, right: 14, top: 10, bottom: 12 })
-            .onClick(() => {
-              this.onRefreshBaseline(this.draft.editId, (updated: Bean) => {
-                const next: BeanDraft = cloneBeanDraft(this.draft);
-                next.dose = updated.baseline.dose;
-                next.yield = updated.baseline.yield;
-                next.temp = updated.baseline.temp;
-                next.grind = updated.baseline.grind;
-                next.time = updated.baseline.time;
-                next.mode = updated.baseline.mode;
-                this.draft = next;
-                this.refreshPreview();
-              });
-            })
+          Row() {
+            Button('用最满意一杯刷新基线')
+              .softBtn(this.t().soft, this.t().brand, this.t().line)
+              .width('100%').height(44).fontSize(12.5)
+              .onClick(() => {
+                this.onRefreshBaseline(this.draft.editId, (updated: Bean) => {
+                  const next: BeanDraft = cloneBeanDraft(this.draft);
+                  next.dose = updated.baseline.dose;
+                  next.yield = updated.baseline.yield;
+                  next.temp = updated.baseline.temp;
+                  next.grind = updated.baseline.grind;
+                  next.time = updated.baseline.time;
+                  next.mode = updated.baseline.mode;
+                  this.draft = next;
+                  this.refreshPreview();
+                });
+              })
+          }
+          .width('100%').padding({ left: 14, right: 14, top: 10, bottom: 12 })
         } else {
           this.pickRow('from', '基线来源')
           Text('保存后会按这个来源带入第一杯的萃取参数。').tinyText(this.t().faint)
@@ -1003,13 +1015,13 @@ export struct BeanFormSheet {
       Divider().color(this.t().line)
       Column() {
         Button('保存咖啡豆')
-          .width(this.isWide ? 420 : '100%').height(46).fontSize(14.5).fontWeight(FontWeight.Medium)
-          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(12)
+          .width('100%').height(44).fontSize(14).fontWeight(FontWeight.Medium)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(22)
           .enabled(this.canSave())
           .opacity(this.canSave() ? 1 : 0.42)
           .onClick(() => this.onSaveDraft(this.draft))
         Text(this.canSave() ? '保存后可随时修改' : '填写咖啡豆名称后即可保存')
-          .tinyText(this.t().faint).width(this.isWide ? 420 : '100%')
+          .tinyText(this.t().faint).width('100%')
           .textAlign(TextAlign.Center).margin({ top: 5 })
       }
       .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 16 })

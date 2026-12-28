@@ -23,11 +23,11 @@ function tinyText(muted: string) {
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
-  .height(34)
-  .fontSize(12.5)
+  .height(36)
+  .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(20)
+  .borderRadius(18)
   .border({ width: 1, color: line })
 }
 
@@ -148,6 +148,7 @@ export struct MachineLiveCard {
         this.loadMachineProfiles();
       } else {
         this.resetTarePending();
+        AppStorage.setOrCreate<number>('oliwareMachineState', 0);
       }
     };
     c.onFrame = (frame: OliwareFrame) => {
@@ -167,6 +168,7 @@ export struct MachineLiveCard {
       this.profileReloadTimer = -1;
     }
     this.resetTarePending();
+    AppStorage.setOrCreate<number>('oliwareMachineState', 0);
     if (this.client !== null) {
       this.client.disconnect();
       this.client = null;
@@ -734,6 +736,7 @@ export struct MachineLiveCard {
     if (this.machineState !== f.state) {
       this.machineState = f.state;
     }
+    AppStorage.setOrCreate<number>('oliwareMachineState', f.state);
     const nextActive: boolean = this.isBrewState(f.state);
     if (this.active !== nextActive) {
       this.active = nextActive;
@@ -1276,14 +1279,14 @@ export struct MachineLiveCard {
     Row({ space: compact ? 5 : 6 }) {
       Button(this.connected ? '断开' : '连接')
         .softBtn(this.t().soft, this.t().brand, this.t().line)
-        .height(compact ? 30 : 34)
+        .height(compact ? 32 : 36)
         .fontSize(compact ? 11.5 : 12.5)
         .padding({ left: 4, right: 4 })
         .layoutWeight(1)
         .onClick(() => this.toggleConnect())
       Button(this.tarePending ? '去皮中' : '去皮')
         .softBtn(this.t().field, this.t().ink, this.t().line)
-        .height(compact ? 30 : 34)
+        .height(compact ? 32 : 36)
         .fontSize(compact ? 11.5 : 12.5)
         .padding({ left: 4, right: 4 })
         .layoutWeight(1)
@@ -1292,7 +1295,7 @@ export struct MachineLiveCard {
       Button(this.doseArmed ? '称豆中' : '称豆')
         .softBtn(this.doseArmed ? this.t().okbg : this.t().field,
           this.doseArmed ? this.t().ok : this.t().ink, this.t().line)
-        .height(compact ? 30 : 34)
+        .height(compact ? 32 : 36)
         .fontSize(compact ? 11.5 : 12.5)
         .padding({ left: 4, right: 4 })
         .layoutWeight(1)
@@ -1512,13 +1515,13 @@ export struct MachineLiveCard {
                 Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
                   .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
                     this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
-                  .height(30).fontSize(11.5).padding({ left: 10, right: 10 })
+                  .height(32).fontSize(12).padding({ left: 10, right: 10 })
                   .enabled(this.machineState === 0 && !this.steamBusy)
                   .onClick(() => this.handleToggleSteam())
                 if (this.profiles.length > 0) {
                   Button('在线调参')
                     .softBtn(this.t().soft, this.t().brand, this.t().line)
-                    .height(30).fontSize(11.5).padding({ left: 10, right: 10 })
+                    .height(32).fontSize(12).padding({ left: 10, right: 10 })
                     .enabled(this.machineState === 0)
                     .onClick(() => this.toggleProfileEdit())
                 }
@@ -1623,13 +1626,13 @@ export struct MachineLiveCard {
             Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
               .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
                 this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
-              .height(30).fontSize(11.5)
+              .height(32).fontSize(12)
               .enabled(this.machineState === 0 && !this.steamBusy)
               .onClick(() => this.handleToggleSteam())
             if (this.profiles.length > 0) {
               Button('在线调参')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
-                .height(30).fontSize(11.5)
+                .height(32).fontSize(12)
                 .enabled(this.machineState === 0)
                 .onClick(() => this.toggleProfileEdit())
             }

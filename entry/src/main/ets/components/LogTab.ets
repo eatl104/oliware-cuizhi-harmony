@@ -32,11 +32,11 @@ function tinyText(muted: string) {
 
 @Extend(Button)
 function pillBtn(bg: string, ink: string, line: string) {
-  .height(32)
-  .fontSize(12)
+  .height(36)
+  .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(16)
+  .borderRadius(18)
   .border({ width: 1, color: line })
   .padding({ left: 11, right: 11 })
 }

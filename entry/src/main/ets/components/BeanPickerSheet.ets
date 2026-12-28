@@ -19,7 +19,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(8)
+  .borderRadius(18)
   .border({ width: 1, color: line })
 }
 
@@ -181,7 +181,7 @@ export struct BeanPickerSheet {
 
       Button('＋ 新建咖啡豆')
         .softBtn(this.t().soft, this.t().brand, this.t().line)
-        .width('100%').height(38).fontSize(12.5)
+        .width('100%').height(44).fontSize(13.5).borderRadius(22)
         .margin({ top: 12 })
         .onClick(() => this.onNewBean())
     }

@@ -23,7 +23,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(20)
+  .borderRadius(18)
   .border({ width: 1, color: line })
 }
 
@@ -275,11 +275,11 @@ export struct SettingsSheet {
 
           Row({ space: 6 }) {
             TextInput({ text: this.newRawName, placeholder: '原始英文方案名' })
-              .layoutWeight(1).height(36).fontSize(12.5).fontColor(this.t().ink)
+              .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
               .backgroundColor(this.t().field).borderRadius(8)
               .onChange((v: string) => { this.newRawName = v; })
             TextInput({ text: this.newZhName, placeholder: '中文显示名' })
-              .layoutWeight(1).height(36).fontSize(12.5).fontColor(this.t().ink)
+              .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
               .backgroundColor(this.t().field).borderRadius(8)
               .onChange((v: string) => { this.newZhName = v; })
             Button('添加')
@@ -301,7 +301,7 @@ export struct SettingsSheet {
                   .layoutWeight(1).alignItems(HorizontalAlign.Start)
 
                   TextInput({ text: row.zh, placeholder: dispProfileName(row.raw) })
-                    .layoutWeight(1.1).height(34).fontSize(12.5).fontColor(this.t().ink)
+                    .layoutWeight(1.1).height(40).fontSize(13).fontColor(this.t().ink)
                     .backgroundColor(this.t().field).borderRadius(7)
                     .onChange((v: string) => this.updateAliasRow(idx, v))
                 }
@@ -318,8 +318,8 @@ export struct SettingsSheet {
           .layoutWeight(1).scrollBar(BarState.Off)
 
           Button('保存映射表')
-            .width('100%').height(40).fontSize(13.5).fontWeight(FontWeight.Bold)
-            .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
+            .width('100%').height(44).fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(22)
             .margin({ top: 10, bottom: 6 })
             .onClick(() => this.saveAliases())
         }
@@ -330,18 +330,18 @@ export struct SettingsSheet {
             Text('咖啡机实时直连（WebSocket）').tinyText(this.t().muted).margin({ top: 12 })
             Row({ space: 6 }) {
               TextInput({ text: this.machineHost, placeholder: '如 oliware.local:8080（留空关闭）' })
-                .layoutWeight(1).height(38).fontSize(12.5).fontColor(this.t().ink)
+                .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
                 .backgroundColor(this.t().field).borderRadius(7)
                 .onChange((v: string) => {
                   this.machineHost = v;
                 })
               Button('搜索')
                 .softBtn(this.t().okbg, this.t().ok, this.t().line)
-                .height(38)
+                .height(36)
                 .onClick(() => this.onDiscoverMachine())
               Button('保存')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
-                .height(38)
+                .height(36)
                 .onClick(() => this.onSaveMachineHost())
             }
             .width('100%').margin({ top: 4 })
@@ -351,12 +351,12 @@ export struct SettingsSheet {
             Row({ space: 8 }) {
               Button(`方案名称映射（${Object.keys(sanitizeProfileAliases(this.profileAliases)).length}）`)
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
-                .layoutWeight(1).height(38)
+                .layoutWeight(1).height(36)
                 .onClick(() => this.openAliasEditor())
               if (this.machineHost.trim() !== '') {
                 Button(this.diagBusy ? '读取中…' : '设备诊断')
                   .softBtn(this.t().soft, this.t().ink, this.t().line)
-                  .height(38)
+                  .height(36)
                   .enabled(!this.diagBusy)
                   .onClick(() => this.handleLoadDiag())
               }
@@ -473,7 +473,7 @@ export struct SettingsSheet {
 
             Text('AI 调参分析（OpenAI 兼容接口 · 选填）').tinyText(this.t().muted)
             TextInput({ text: this.aiBaseUrl, placeholder: '接口地址，如 https://api.deepseek.com/v1' })
-              .height(36).fontSize(12).fontColor(this.t().ink).backgroundColor(this.t().field).borderRadius(7).margin({ top: 4 })
+              .height(40).fontSize(12.5).fontColor(this.t().ink).backgroundColor(this.t().field).borderRadius(7).margin({ top: 4 })
               .onChange((v: string) => { this.aiBaseUrl = v; })
             if (this.aiBaseUrl.trim().startsWith('http://')) {
               Text('当前为明文 HTTP：API Key 与记录内容会以明文发往该地址，仅建议本地 / 局域网使用。')
@@ -482,11 +482,11 @@ export struct SettingsSheet {
             Row({ space: 6 }) {
               TextInput({ text: this.aiApiKey, placeholder: 'API Key（选填，本地/免鉴权接口可留空）' })
                 .type(InputType.Password)
-                .layoutWeight(1).height(36).fontSize(12).fontColor(this.t().ink)
+                .layoutWeight(1).height(40).fontSize(12.5).fontColor(this.t().ink)
                 .backgroundColor(this.t().field).borderRadius(7)
                 .onChange((v: string) => { this.aiApiKey = v; })
               TextInput({ text: this.aiModel, placeholder: '模型名 如 deepseek-chat' })
-                .width(126).height(36).fontSize(12).fontColor(this.t().ink)
+                .width(126).height(40).fontSize(12.5).fontColor(this.t().ink)
                 .backgroundColor(this.t().field).borderRadius(7)
                 .onChange((v: string) => { this.aiModel = v; })
             }
@@ -505,7 +505,7 @@ export struct SettingsSheet {
 
             Text('NAS 同步').tinyText(this.t().muted)
             TextInput({ text: this.syncUrl, placeholder: DEFAULT_SYNC_URL })
-              .height(38).fontSize(12.5).fontColor(this.t().ink)
+              .height(40).fontSize(13).fontColor(this.t().ink)
               .backgroundColor(this.t().field).borderRadius(7)
               .margin({ top: 4 })
               .onChange((v: string) => {
@@ -513,7 +513,7 @@ export struct SettingsSheet {
               })
             TextInput({ text: this.syncToken, placeholder: '同步鉴权口令（局域网无密码可留空；支持 Bearer / Basic）' })
               .type(InputType.Password)
-              .height(38).fontSize(12).fontColor(this.t().ink)
+              .height(40).fontSize(12.5).fontColor(this.t().ink)
               .backgroundColor(this.t().field).borderRadius(7)
               .margin({ top: 6 })
               .onChange((v: string) => {
@@ -533,13 +533,13 @@ export struct SettingsSheet {
 
             Row({ space: 8 }) {
               Button(this.syncing ? '同步中…' : '立即同步')
-                .layoutWeight(1).height(38).fontSize(13).fontWeight(FontWeight.Medium)
-                .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(8)
+                .layoutWeight(1).height(36).fontSize(13).fontWeight(FontWeight.Medium)
+                .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(18)
                 .enabled(!this.syncing)
                 .onClick(() => this.onSyncNow())
               Button('测试连接')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
-                .height(38)
+                .height(36)
                 .enabled(!this.syncing)
                 .onClick(() => this.onSyncNow())
             }
@@ -555,11 +555,11 @@ export struct SettingsSheet {
             Row({ space: 8 }) {
               Button('导出 JSON 备份')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
-                .layoutWeight(1).height(38)
+                .layoutWeight(1).height(36)
                 .onClick(() => this.onExportBackup())
               Button('从备份合并恢复')
                 .softBtn(this.t().soft, this.t().ink, this.t().line)
-                .layoutWeight(1).height(38)
+                .layoutWeight(1).height(36)
                 .onClick(() => this.onImportBackup())
             }
             .width('100%').margin({ top: 6 })
@@ -570,11 +570,11 @@ export struct SettingsSheet {
               Row({ space: 8 }) {
                 Button('备份方案与历史 (.bin)')
                   .softBtn(this.t().soft, this.t().brand, this.t().line)
-                  .layoutWeight(1).height(38)
+                  .layoutWeight(1).height(36)
                   .onClick(() => this.onBackupMachine())
                 Button('恢复方案库 (.bin)')
                   .softBtn(this.t().soft, this.t().ink, this.t().line)
-                  .layoutWeight(1).height(38)
+                  .layoutWeight(1).height(36)
                   .onClick(() => {
                     this.getUIContext().showAlertDialog({
                       title: '确认覆盖机内方案库？',
@@ -599,7 +599,7 @@ export struct SettingsSheet {
             Text('昵称（卡片署名）').tinyText(this.t().muted)
             Row({ space: 6 }) {
               TextInput({ text: this.nickInput, placeholder: '如：白客' })
-                .layoutWeight(1).height(36).fontSize(13).fontColor(this.t().ink)
+                .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
                 .backgroundColor(this.t().field).borderRadius(7)
                 .onChange((v: string) => {
                   this.nickInput = v;

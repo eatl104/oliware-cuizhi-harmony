@@ -45,7 +45,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(20)
+  .borderRadius(18)
   .border({ width: 1, color: line })
 }
 
@@ -70,7 +70,6 @@ export struct BrewTab {
   @Prop currentBeanShotCount: number = 0;
   @Prop currentBeanDefaultProfile: string = '';
   @Prop presetId: string = 'kd360x';
-  @Prop cmpBase: string = 'prev';
   @Prop espressoName: string = '';
   @Prop grinderName: string = '';
   @Prop schema: string = 'coffee-log/1.3';
@@ -88,7 +87,6 @@ export struct BrewTab {
   onOpenBeanPicker: () => void = () => {};
   onOpenNewBean: () => void = () => {};
   onOpenSettings: () => void = () => {};
-  onChangeCmpBase: (base: string) => void = () => {};
   onAddCustomTag: (tag: string) => boolean = (): boolean => false;
   onRememberTaster: (who: string) => void = () => {};
   onSaveShot: (shot: Shot, isNew: boolean) => void = () => {};
@@ -829,12 +827,12 @@ export struct BrewTab {
       Row({ space: 8 }) {
         Button(this.importBusy ? '读取中…' : '从咖啡机补录')
           .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .layoutWeight(1).height(34).fontSize(12.5)
+          .layoutWeight(1).height(36).fontSize(13)
           .enabled(!this.importBusy)
           .onClick(() => this.handleLoadOnlineShots())
         Button('从备份文件导入')
           .softBtn(this.t().soft, this.t().ink, this.t().line)
-          .layoutWeight(1).height(34).fontSize(12.5)
+          .layoutWeight(1).height(36).fontSize(13)
           .enabled(!this.importBusy)
           .onClick(() => this.handleImportFromBackup())
       }

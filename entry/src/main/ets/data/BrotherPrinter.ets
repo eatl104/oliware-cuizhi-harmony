@@ -23,12 +23,23 @@ export interface PairedBtDevice {
   isBrother: boolean;
 }
 
+export interface BeanLabelPage {
+  line1: string;
+  line2: string;
+}
+
 export interface BeanLabelOptions {
   line1: string;
   line2: string;
   tapeWidthMm: number; // 12 | 9 | 6
-  copies: number;      // 1..10
+  copies: number;      // 1..10（无 pages 时生效）
   autoCut?: boolean;   // true=自动裁切并送纸，false=关闭自动裁切（省带连打/手动裁切）
+  pages?: BeanLabelPage[]; // 分装多页不同文字时使用（优先于 copies）
+}
+
+interface RenderedLabel {
+  widthPx: number;
+  chunks: Uint8Array[];
 }
 
 export function hasBluetoothPermission(): boolean {
@@ -148,16 +159,10 @@ function isZeroRow(row: Uint8Array): boolean {
   return true;
 }
 
-/**
- * 使用 HarmonyOS OffscreenCanvas 原生绘制两行中文豆卡标签并转为 PT-P300BT 光栅流。
- */
-export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
-  const line1: string = opts.line1.trim() || '咖啡豆';
-  const line2: string = opts.line2.trim();
-  const tapeMm: number = (opts.tapeWidthMm === 6 || opts.tapeWidthMm === 9) ? opts.tapeWidthMm : 12;
+function renderLabelRaster(line1Raw: string, line2Raw: string, tapeMm: number): RenderedLabel {
+  const line1: string = line1Raw.trim() || '咖啡豆';
+  const line2: string = line2Raw.trim();
   const activeH: number = tapeMm === 6 ? 32 : (tapeMm === 9 ? 48 : PRINTHEAD_DOTS);
-  const copies: number = Math.max(1, Math.min(10, Math.round(opts.copies)));
-  const autoCut: boolean = opts.autoCut !== false;
 
   // 估算标签宽度（180 DPI ≈ 7.09 px/mm），预留最小边距以省带
   const font1Px: number = tapeMm === 6 ? 18 : (tapeMm === 9 ? 22 : (line2 !== '' ? 28 : 38));
@@ -239,6 +244,41 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
   if (blackDots === 0) {
     throw new Error('标签画布渲染为空白，已取消发送以避免浪费标签带');
   }
+  return { widthPx: widthPx, chunks: rasterChunks };
+}
+
+/**
+ * 使用 HarmonyOS OffscreenCanvas 原生绘制两行中文豆卡标签并转为 PT-P300BT 光栅流。
+ * 支持单标签多份（copies）与分装多标签不同内容（pages，如 1/2 250g、2/2 250g）。
+ */
+export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
+  const tapeMm: number = (opts.tapeWidthMm === 6 || opts.tapeWidthMm === 9) ? opts.tapeWidthMm : 12;
+  const autoCut: boolean = opts.autoCut !== false;
+  const pages: BeanLabelPage[] = [];
+  if (opts.pages !== undefined && opts.pages.length > 0) {
+    const maxPages: number = Math.min(30, opts.pages.length);
+    for (let i: number = 0; i < maxPages; i++) {
+      pages.push(opts.pages[i]);
+    }
+  } else {
+    const copies: number = Math.max(1, Math.min(10, Math.round(opts.copies)));
+    for (let i: number = 0; i < copies; i++) {
+      pages.push({ line1: opts.line1, line2: opts.line2 });
+    }
+  }
+
+  const cache: Map<string, RenderedLabel> = new Map<string, RenderedLabel>();
+  const renderedPages: RenderedLabel[] = [];
+  for (let i: number = 0; i < pages.length; i++) {
+    const pg: BeanLabelPage = pages[i];
+    const key: string = `${pg.line1}\n${pg.line2}`;
+    let r: RenderedLabel | undefined = cache.get(key);
+    if (r === undefined) {
+      r = renderLabelRaster(pg.line1, pg.line2, tapeMm);
+      cache.set(key, r);
+    }
+    renderedPages.push(r);
+  }
 
   // 组装单张或多张打印任务
   const parts: Uint8Array[] = [];
@@ -253,8 +293,10 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
   push(new Uint8Array([0x1b, 0x40]));
   push(new Uint8Array([0x1b, 0x69, 0x61, 0x01]));
 
-  for (let copy: number = 0; copy < copies; copy++) {
-    const isLast: boolean = copy === copies - 1;
+  for (let pageIdx: number = 0; pageIdx < renderedPages.length; pageIdx++) {
+    const r: RenderedLabel = renderedPages[pageIdx];
+    const isLast: boolean = pageIdx === renderedPages.length - 1;
+    const widthPx: number = r.widthPx;
     // 2) Print Info Command (ESC i z)
     const info: Uint8Array = new Uint8Array([
       0x1b, 0x69, 0x7a,
@@ -266,7 +308,7 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
       (widthPx >> 8) & 0xff,
       (widthPx >> 16) & 0xff,
       (widthPx >> 24) & 0xff,
-      copy === 0 ? 0x00 : 0x01,
+      pageIdx === 0 ? 0x00 : 0x01,
       0x00
     ]);
     push(info);
@@ -277,8 +319,8 @@ export function buildBrotherP300Job(opts: BeanLabelOptions): Uint8Array {
     push(new Uint8Array([0x4d, 0x02]));
 
     // 4) 光栅数据
-    for (let i: number = 0; i < rasterChunks.length; i++) {
-      push(rasterChunks[i]);
+    for (let i: number = 0; i < r.chunks.length; i++) {
+      push(r.chunks[i]);
     }
     // 5) 开启自动裁切时最后一张用 0x1A (Print & feed/cut)，关闭时用 0x0C (省带不额外送纸)
     push(new Uint8Array([autoCut && isLast ? 0x1a : 0x0c]));

@@ -2,7 +2,7 @@
  * 豆仓集合视图组件：支持「扇形 / 卡堆」跟手翻牌与「列表」两种模式。
  * 手势位移（deckDX / deckDY / deckFade）状态完全隔离在本组件内，拖动时 60/120fps 局部刷新。
  */
-import { curves, promptAction } from '@kit.ArkUI';
+import { curves } from '@kit.ArkUI';
 import { Bean, RestRuleItem, Theme, themeOf } from '../model/Model';
 import { batchCountOf, daysSince, num, starStr, Usage } from '../model/Logic';
 import {
@@ -311,10 +311,11 @@ export struct BeanDeck {
       themeName: this.themeName,
       bean: this.printBean,
       profileAliases: this.profileAliases,
+      restRules: this.restRules,
       onClose: () => { this.printOpen = false; },
       onToast: (msg: string) => {
         try {
-          promptAction.showToast({ message: msg, duration: 2200 });
+          this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2200 });
         } catch (_e) {
           // ignore
         }
@@ -326,8 +327,8 @@ export struct BeanDeck {
   beanActionsRow(b: Bean) {
     Row({ space: 5 }) {
       Text('打印标签')
-        .fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
-        .backgroundColor(this.t().soft).borderRadius(10)
+        .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+        .backgroundColor(this.t().soft).borderRadius(22)
         .height(44).layoutWeight(1).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .onClick(() => {
@@ -336,8 +337,8 @@ export struct BeanDeck {
           this.printOpen = true;
         })
       Text('复购新批')
-        .fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
-        .backgroundColor(this.t().soft).borderRadius(10)
+        .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+        .backgroundColor(this.t().soft).borderRadius(22)
         .height(44).layoutWeight(1).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .onClick(() => {
@@ -345,8 +346,8 @@ export struct BeanDeck {
           this.onRepurchaseBean(b);
         })
       Text('编辑档案')
-        .fontSize(11).fontColor(this.t().ink)
-        .backgroundColor(this.t().soft).borderRadius(10)
+        .fontSize(12).fontColor(this.t().ink)
+        .backgroundColor(this.t().soft).borderRadius(22)
         .height(44).layoutWeight(1).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .onClick(() => {
@@ -354,8 +355,8 @@ export struct BeanDeck {
           this.onEditBean(b);
         })
       Text('实际剩余')
-        .fontSize(11).fontColor(this.t().ink)
-        .backgroundColor(this.t().soft).borderRadius(10)
+        .fontSize(12).fontColor(this.t().ink)
+        .backgroundColor(this.t().soft).borderRadius(22)
         .height(44).layoutWeight(1).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .onClick(() => {
@@ -363,8 +364,8 @@ export struct BeanDeck {
           this.onCalibrateBean(b);
         })
       Text('删除')
-        .fontSize(11).fontColor(this.t().danger)
-        .backgroundColor(this.t().soft).borderRadius(10)
+        .fontSize(12).fontColor(this.t().danger)
+        .backgroundColor(this.t().soft).borderRadius(22)
         .height(44).layoutWeight(0.75).textAlign(TextAlign.Center)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .onClick(() => {
@@ -384,7 +385,7 @@ export struct BeanDeck {
             .fontSize(12)
             .fontColor(this.cardDeck === 'fan' ? this.t().onBrand : this.t().muted)
             .backgroundColor(this.cardDeck === 'fan' ? this.t().brand : '#00000000')
-            .borderRadius(13).height(44).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
+            .borderRadius(16).height(32).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
             .onClick(() => {
               if (this.cardDeck !== 'fan') {
                 this.cardDeck = 'fan';
@@ -396,7 +397,7 @@ export struct BeanDeck {
             .fontSize(12)
             .fontColor(this.cardDeck === 'stack' ? this.t().onBrand : this.t().muted)
             .backgroundColor(this.cardDeck === 'stack' ? this.t().brand : '#00000000')
-            .borderRadius(13).height(44).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
+            .borderRadius(16).height(32).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
             .onClick(() => {
               if (this.cardDeck !== 'stack') {
                 this.cardDeck = 'stack';
@@ -406,8 +407,9 @@ export struct BeanDeck {
             })
         }
         .padding(2)
+        .height(36)
         .backgroundColor(this.t().card)
-        .borderRadius(16)
+        .borderRadius(18)
         .border({ width: 1, color: this.t().line })
 
         Blank()
@@ -418,7 +420,7 @@ export struct BeanDeck {
           Text(this.deckActionsOpen() ? '收起' : '管理')
             .fontSize(12).fontColor(this.deckActionsOpen() ? this.t().onBrand : this.t().brand)
             .backgroundColor(this.deckActionsOpen() ? this.t().brand : this.t().soft)
-            .borderRadius(12).height(44).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
+            .borderRadius(18).height(36).padding({ left: 14, right: 14 }).textAlign(TextAlign.Center)
             .onClick(() => {
               const front: Bean | undefined = this.deckFront();
               if (front !== undefined) {

@@ -158,10 +158,14 @@ export struct ScreenProfileSection {
   @State curTempText: string = '—';
   @State curStageText: string = '';
   @State curAdvText: string = '';
-  private cursorInfo: CursorInspector | null = null;
+  @State private cursorInfo: CursorInspector | null = null;
 
   private playTimer: number = -1;
   private lastProfileKey: string = '';
+  private rScaleCacheFor: CurveAnalytics | null = null;
+  private rScaleCacheVal: number = 3.5;
+  private waterPrefixFor: ScreenProfile | null = null;
+  private waterPrefixVals: number[] = [];
   private curveStats: CurveAnalytics = {
     points: [],
     hasLiquidFlow: false,
@@ -361,6 +365,23 @@ export struct ScreenProfileSection {
     return pts[pts.length - 1].val;
   }
 
+  private waterPrefix(samples: ScreenSample[]): number[] {
+    if (this.waterPrefixFor === this.profile && this.waterPrefixVals.length === samples.length) {
+      return this.waterPrefixVals;
+    }
+    const vals: number[] = [];
+    let sum: number = 0;
+    vals.push(0);
+    for (let k: number = 1; k < samples.length; k++) {
+      const dtS: number = Math.max(0, (samples[k].ms - samples[k - 1].ms) / 1000);
+      sum += 0.5 * ((samples[k - 1].flow || 0) + (samples[k].flow || 0)) * dtS;
+      vals.push(sum);
+    }
+    this.waterPrefixFor = this.profile;
+    this.waterPrefixVals = vals;
+    return vals;
+  }
+
   private buildCursorInspector(ms: number): CursorInspector | null {
     const samples: ScreenSample[] = this.profile.samples;
     if (samples.length === 0 || ms < 0) {
@@ -394,22 +415,19 @@ export struct ScreenProfileSection {
     const elapsedStageS: number = Math.max(0, (s.ms - stageStartMs) / 1000);
     const totalStageS: number = Math.max(0.1, (stageEndMs - stageStartMs) / 1000);
 
-    let totalMl: number = 0;
-    let stageMl: number = 0;
-    let stageTotalMl: number = 0;
-    for (let k: number = 1; k < samples.length; k++) {
-      const dtS: number = Math.max(0, (samples[k].ms - samples[k - 1].ms) / 1000);
-      const dv: number = 0.5 * ((samples[k - 1].flow || 0) + (samples[k].flow || 0)) * dtS;
-      if (k <= ci) {
-        totalMl += dv;
-      }
-      if (samples[k].ms >= stageStartMs && samples[k - 1].ms <= stageEndMs) {
-        stageTotalMl += dv;
-        if (k <= ci) {
-          stageMl += dv;
-        }
-      }
+    const prefix: number[] = this.waterPrefix(samples);
+    let startIdx: number = 0;
+    while (startIdx < samples.length && samples[startIdx].ms < stageStartMs) {
+      startIdx++;
     }
+    let endIdx: number = samples.length - 1;
+    while (endIdx > startIdx && samples[endIdx].ms > stageEndMs) {
+      endIdx--;
+    }
+    const beforeStage: number = startIdx > 0 ? prefix[startIdx - 1] : 0;
+    const totalMl: number = prefix[ci];
+    const stageTotalMl: number = endIdx >= startIdx ? Math.max(0, prefix[endIdx] - beforeStage) : 0;
+    const stageMl: number = ci >= startIdx ? Math.max(0, prefix[ci] - beforeStage) : 0;
 
     const tgtPVal: number | null = (s.targetPressure !== undefined && s.targetPressure > 0)
       ? s.targetPressure
@@ -712,17 +730,23 @@ export struct ScreenProfileSection {
   }
 
   private rScaleMax(): number {
+    if (this.rScaleCacheFor === this.curveStats) {
+      return this.rScaleCacheVal;
+    }
     let maxR: number = 0;
     this.curveStats.points.forEach((p: CurveDerivedPoint) => {
       if (p.resistance > maxR) {
         maxR = p.resistance;
       }
     });
-    if (maxR <= 0) {
-      return 3.5;
+    let next: number = 3.5;
+    if (maxR > 0) {
+      const padded: number = Math.ceil(maxR * 1.15 * 2) / 2;
+      next = Math.max(3.5, Math.min(25.0, padded));
     }
-    const padded: number = Math.ceil(maxR * 1.15 * 2) / 2;
-    return Math.max(3.5, Math.min(25.0, padded));
+    this.rScaleCacheFor = this.curveStats;
+    this.rScaleCacheVal = next;
+    return next;
   }
 
   private derivedChartPoints(width: number, height: number, kind: string): Array<Array<number>> {

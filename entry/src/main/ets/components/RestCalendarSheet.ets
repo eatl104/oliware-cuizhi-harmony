@@ -5,8 +5,8 @@ import { common } from '@kit.AbilityKit';
 import { Bean, BEAN_COLORS, RestRuleItem, ROASTS, Theme, themeOf } from '../model/Model';
 import { addDaysIso, daysSince, effectiveRestWindow, restWindow, RestWindow, todayIso } from '../model/Logic';
 import {
-  cancelBeanPeakReminder, loadReminderMap, loadRestRules,
-  ReminderOutcome, saveRestRules, scheduleBeanPeakReminder
+  canScheduleBeanReminder, cancelBeanPeakReminder, loadReminderMap, loadRestRules,
+  openReminderPermissionSettings, ReminderOutcome, saveRestRules, scheduleBeanPeakReminder
 } from '../data/RestRuleStore';
 
 interface BeanPeakSpan {
@@ -173,13 +173,22 @@ export struct RestCalendarSheet {
     return `适饮期 · 剩 ${sp.win.max - sp.ageNow} 天`;
   }
 
+  private hasReminder(beanId: string): boolean {
+    const rid: number | undefined = this.reminderMap[beanId];
+    return rid !== undefined && rid !== 0;
+  }
+
+  private canRemind(bean: Bean): boolean {
+    return canScheduleBeanReminder(bean, this.rules);
+  }
+
   private async toggleReminder(bean: Bean): Promise<void> {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (!ctx) {
       return;
     }
     const existing: number | undefined = this.reminderMap[bean.id];
-    if (existing !== undefined && existing > 0) {
+    if (existing !== undefined && existing !== 0) {
       await cancelBeanPeakReminder(ctx, bean.id);
       this.reminderMap = await loadReminderMap(ctx);
       this.onToast(`已取消「${bean.name}」的赏味期提醒`);
@@ -188,8 +197,31 @@ export struct RestCalendarSheet {
     const res: ReminderOutcome = await scheduleBeanPeakReminder(ctx, bean, this.rules);
     if (res.ok) {
       this.reminderMap = await loadReminderMap(ctx);
+      this.onToast(res.message);
+      return;
     }
-    this.onToast(res.message);
+    const needSettings: boolean = res.message.indexOf('权限') >= 0 || res.message.indexOf('通知') >= 0 ||
+      res.message.indexOf('代理提醒') >= 0;
+    if (needSettings) {
+      this.getUIContext().showAlertDialog({
+        title: '需要系统权限',
+        message: res.message,
+        autoCancel: true,
+        primaryButton: { value: '取消', action: () => {} },
+        secondaryButton: {
+          value: '去设置',
+          action: () => {
+            openReminderPermissionSettings(ctx).then((ok: boolean) => {
+              if (!ok) {
+                this.onToast('无法打开系统设置，请手动到 系统设置 > 应用 > 萃志 开启权限');
+              }
+            });
+          }
+        }
+      });
+    } else {
+      this.onToast(res.message);
+    }
   }
 
   private getRoastRule(roast: string): RestRuleItem {
@@ -402,12 +434,23 @@ export struct RestCalendarSheet {
                 Text(sp.win.tip).fontSize(10.5).fontColor(this.t().faint)
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
 
-              Button(this.reminderMap[sp.bean.id] ? '已设提醒' : '设提醒')
-                .height(30).fontSize(11.5)
-                .fontColor(this.reminderMap[sp.bean.id] ? this.t().ok : this.t().onBrand)
-                .backgroundColor(this.reminderMap[sp.bean.id] ? this.t().okbg : this.t().brand)
-                .borderRadius(15)
-                .onClick(() => this.toggleReminder(sp.bean))
+              if (this.hasReminder(sp.bean.id)) {
+                Button('已设提醒')
+                  .height(36).fontSize(13)
+                  .fontColor(this.t().ok)
+                  .backgroundColor(this.t().okbg)
+                  .borderRadius(18)
+                  .onClick(() => this.toggleReminder(sp.bean))
+              } else if (this.canRemind(sp.bean)) {
+                Button('设提醒')
+                  .height(36).fontSize(13)
+                  .fontColor(this.t().onBrand)
+                  .backgroundColor(this.t().brand)
+                  .borderRadius(18)
+                  .onClick(() => this.toggleReminder(sp.bean))
+              } else {
+                Text('已过赏味期').fontSize(11).fontColor(this.t().faint)
+              }
             }
             .width('100%').padding(8).backgroundColor(this.t().soft).borderRadius(10)
           }, (sp: BeanPeakSpan) => `all_${sp.bean.id}_${this.reminderMap[sp.bean.id] || 0}_${this.rulesVer}`)
@@ -589,16 +632,16 @@ export struct RestCalendarSheet {
         Text('赏味日历')
           .fontSize(13).fontWeight(this.tab === 'cal' ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.tab === 'cal' ? this.t().onBrand : this.t().ink)
-          .height(34).layoutWeight(1).textAlign(TextAlign.Center)
+          .height(36).layoutWeight(1).textAlign(TextAlign.Center)
           .backgroundColor(this.tab === 'cal' ? this.t().brand : this.t().field)
-          .borderRadius(17)
+          .borderRadius(18)
           .onClick(() => { this.tab = 'cal'; })
         Text('养豆规则')
           .fontSize(13).fontWeight(this.tab === 'rules' ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.tab === 'rules' ? this.t().onBrand : this.t().ink)
-          .height(34).layoutWeight(1).textAlign(TextAlign.Center)
+          .height(36).layoutWeight(1).textAlign(TextAlign.Center)
           .backgroundColor(this.tab === 'rules' ? this.t().brand : this.t().field)
-          .borderRadius(17)
+          .borderRadius(18)
           .onClick(() => { this.tab = 'rules'; })
       }
       .width('100%').padding({ left: 14, right: 14 })

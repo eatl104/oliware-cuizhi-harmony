@@ -69,8 +69,8 @@ export struct BoardTab {
   @Prop themeName: string = 'obsidian';
   @Prop isWide: boolean = false;
   @Prop beans: Bean[] = [];
-  @Prop @Watch('onStatsInputChanged') shots: Shot[] = [];
-  @Prop @Watch('onStatsInputChanged') profileAliases: Record<string, string> = {};
+  @Prop shots: Shot[] = [];
+  @Prop profileAliases: Record<string, string> = {};
   @Prop shotsCount: number = 0;
   @Prop avgStarText: string = '—';
   @Prop totalStatsText: string = '';
@@ -103,12 +103,17 @@ export struct BoardTab {
   private trendSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private trendCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.trendSettings);
   private trendReady: boolean = false;
+  private statsRecomputing: boolean = false;
+  private analyticsCache: Map<string, CurveAnalytics> = new Map<string, CurveAnalytics>();
 
   aboutToAppear(): void {
     this.recomputeStats();
   }
 
   private onStatsInputChanged(): void {
+    if (this.statsRecomputing) {
+      return;
+    }
     this.recomputeStats();
   }
 
@@ -125,6 +130,7 @@ export struct BoardTab {
   }
 
   private recomputeStats(): void {
+    this.statsRecomputing = true;
     let beanFilter: string = this.statsBeanId;
     if (beanFilter !== '') {
       let exists: boolean = false;
@@ -171,7 +177,16 @@ export struct BoardTab {
         starCnt++;
       }
       if (s.screenProfile !== undefined && s.screenProfile.samples && s.screenProfile.samples.length >= 2) {
-        const ca: CurveAnalytics = analyzeScreenProfile(s.screenProfile);
+        const sp = s.screenProfile;
+        const cacheKey: string = `${s.id}:${s.updatedAt || 0}:${sp.samples.length}:${sp.duration}:${sp.pressureMax}:${sp.flowMax}`;
+        let ca: CurveAnalytics | undefined = this.analyticsCache.get(cacheKey);
+        if (ca === undefined) {
+          if (this.analyticsCache.size > 1000) {
+            this.analyticsCache.clear();
+          }
+          ca = analyzeScreenProfile(sp);
+          this.analyticsCache.set(cacheKey, ca);
+        }
         analyticsMap.set(s.id, ca);
         withCurve++;
         if (ca.channelingMs < 0) {
@@ -214,7 +229,10 @@ export struct BoardTab {
     this.hmMaxDay = maxDay;
 
     // 3. 近 20 杯萃取趋势（时间正序：旧 -> 新）
-    const recent: Shot[] = list.slice(0, 20).reverse();
+    const sortedByTime: Shot[] = list.slice().sort(
+      (a: Shot, b: Shot): number => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const recent: Shot[] = sortedByTime.slice(0, 20).reverse();
     const pts: TrendPoint[] = [];
     for (let i: number = 0; i < recent.length; i++) {
       const s: Shot = recent[i];
@@ -287,6 +305,7 @@ export struct BoardTab {
     this.profileRows = rows;
 
     this.redrawTrend();
+    this.statsRecomputing = false;
   }
 
   private redrawTrend(): void {
@@ -464,10 +483,11 @@ export struct BoardTab {
       .fontSize(12)
       .fontWeight(this.statsBeanId === beanId ? FontWeight.Bold : FontWeight.Normal)
       .fontColor(this.statsBeanId === beanId ? this.t().onBrand : this.t().muted)
-      .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+      .height(36).padding({ left: 12, right: 12 })
+      .textAlign(TextAlign.Center)
       .backgroundColor(this.statsBeanId === beanId ? this.t().brand : this.t().field)
       .border({ width: 1, color: this.statsBeanId === beanId ? this.t().brand : this.t().line })
-      .borderRadius(14)
+      .borderRadius(18)
       .maxLines(1)
       .onClick(() => {
         if (this.statsBeanId !== beanId) {
@@ -532,7 +552,7 @@ export struct BoardTab {
                 .onClick(() => {
                   this.selectedHmInfo = `${cell.dateIso}：${cell.count} 杯`;
                 })
-            }, (cell: HeatmapCell) => `${cell.dateIso}-${cell.count}`)
+            }, (cell: HeatmapCell) => `${cell.dateIso}-${cell.count}-${this.selectedHmInfo.indexOf(cell.dateIso) === 0 ? 1 : 0}`)
           }
           .layoutWeight(1)
         }, (week: HeatmapCell[], colIdx: number) => `w-${colIdx}-${week.length > 0 ? week[0].dateIso : ''}-${this.hmActiveDays}-${this.totalCups}`)

@@ -9,6 +9,14 @@
       "value": "连接 BOOKOO 咖啡秤，自动记录粉重、液重与流量"
     },
     {
+      "name": "perm_reminder_reason",
+      "value": "在咖啡豆进入最佳赏味期或临近结束时发送系统提醒"
+    },
+    {
+      "name": "perm_calendar_reason",
+      "value": "在系统日历中创建咖啡豆赏味期提醒日程"
+    },
+    {
       "name": "EntryAbility_desc",
       "value": "萃志 主界面"
     },

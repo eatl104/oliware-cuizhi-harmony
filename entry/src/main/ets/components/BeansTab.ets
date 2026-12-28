@@ -1,11 +1,10 @@
 /**
  * 「豆仓」Tab 组件：库存概览、近 7 天消耗曲线、卡片/列表豆仓、用豆统计与机型设置。
  */
-import { promptAction } from '@kit.ArkUI';
 import {
   Bean, BEAN_LIFE_FILTERS, BeanUsageRow, RestRuleItem, StockSummary, Theme, themeOf
 } from '../model/Model';
-import { fmtN, presetOf, Usage } from '../model/Logic';
+import { daysSince, effectiveRestWindow, fmtN, presetOf, Usage } from '../model/Logic';
 import { BeanDeck } from './BeanDeck';
 import { RestCalendarSheet } from './RestCalendarSheet';
 
@@ -33,7 +32,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(20)
+  .borderRadius(18)
   .border({ width: 1, color: line })
 }
 
@@ -88,9 +87,32 @@ export struct BeansTab {
     return themeOf(this.themeName);
   }
 
+  private beanSortRank(b: Bean): number {
+    if (b.lifeStatus === '已喝完') {
+      return 3;
+    }
+    if (b.lifeStatus === '想买') {
+      return 2;
+    }
+    return b.lifeStatus === '正在喝' ? 0 : 1;
+  }
+
+  /** 距离最佳赏味截止还剩几天；无烘焙日期返回 9999，偏老为负数。 */
+  private beanDaysLeft(b: Bean): number {
+    if (!b.roastDate || b.roastDate.length < 10) {
+      return 9999;
+    }
+    const win = effectiveRestWindow(b, this.restRules);
+    const age: number = daysSince(b.roastDate);
+    if (age < 0) {
+      return 9999;
+    }
+    return win.max - age;
+  }
+
   private visibleBeans(): Bean[] {
     const kw: string = this.beanSearch.trim().toLowerCase();
-    return this.allBeans.filter((b: Bean): boolean => {
+    const filtered: Bean[] = this.allBeans.filter((b: Bean): boolean => {
       const hay: string = `${b.name} ${b.brand || ''} ${b.country || ''} ${b.process || ''} ${b.region || ''}`.toLowerCase();
       if (kw !== '' && !hay.includes(kw)) {
         return false;
@@ -99,6 +121,15 @@ export struct BeansTab {
         return b.favorite === true;
       }
       return this.beanLifeFilter === '全部' || b.lifeStatus === this.beanLifeFilter;
+    });
+    // 自动置顶：正在喝优先；同组内按临期/偏老程度（剩余适饮天数升序）排，已喝完沉底
+    return filtered.slice().sort((a: Bean, b: Bean): number => {
+      const ra: number = this.beanSortRank(a);
+      const rb: number = this.beanSortRank(b);
+      if (ra !== rb) {
+        return ra - rb;
+      }
+      return this.beanDaysLeft(a) - this.beanDaysLeft(b);
     });
   }
 
@@ -141,7 +172,7 @@ export struct BeansTab {
       onRulesChanged: (rules: Record<string, RestRuleItem>) => this.onRestRulesChanged(rules),
       onToast: (msg: string) => {
         try {
-          promptAction.showToast({ message: msg, duration: 2200 });
+          this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2200 });
         } catch (_e) {
           // ignore
         }
@@ -160,11 +191,11 @@ export struct BeansTab {
       .layoutWeight(1).alignItems(HorizontalAlign.Start)
 
       Text('赏味日历')
-        .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
-        .height(40).padding({ left: 13, right: 13 })
+        .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+        .height(44).padding({ left: 16, right: 16 })
         .textAlign(TextAlign.Center)
         .backgroundColor(this.t().card)
-        .borderRadius(20)
+        .borderRadius(22)
         .border({ width: 1, color: this.t().line })
         .shadow({ radius: 6, color: '#10000000', offsetY: 2 })
         .onClick(() => { this.calOpen = true; })
@@ -287,9 +318,9 @@ export struct BeansTab {
   beanToolbar() {
     Row({ space: 8 }) {
       TextInput({ text: this.beanSearch, placeholder: '搜豆名 / 烘焙商 / 产地' })
-        .height(42).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .height(36).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().card)
-        .borderRadius(21)
+        .borderRadius(18)
         .border({ width: 1, color: this.t().line })
         .padding({ left: 14, right: 14 })
         .layoutWeight(1)
@@ -301,7 +332,7 @@ export struct BeansTab {
           .fontSize(16)
           .fontColor(this.beanView === 'list' ? this.t().screen : this.t().muted)
           .backgroundColor(this.beanView === 'list' ? this.t().ink : '#00000000')
-          .borderRadius(19).width(38).height(38).textAlign(TextAlign.Center)
+          .borderRadius(16).width(32).height(32).textAlign(TextAlign.Center)
           .onClick(() => {
             this.beanView = 'list';
           })
@@ -309,14 +340,14 @@ export struct BeansTab {
           .fontSize(16)
           .fontColor(this.beanView === 'card' ? this.t().screen : this.t().muted)
           .backgroundColor(this.beanView === 'card' ? this.t().ink : '#00000000')
-          .borderRadius(19).width(38).height(38).textAlign(TextAlign.Center)
+          .borderRadius(16).width(32).height(32).textAlign(TextAlign.Center)
           .onClick(() => {
             this.beanView = 'card';
           })
       }
-      .padding(2).height(42)
+      .padding(2).height(36)
       .backgroundColor(this.t().card)
-      .borderRadius(21)
+      .borderRadius(18)
       .border({ width: 1, color: this.t().line })
     }
     .width('100%').margin({ bottom: 8 })
@@ -329,13 +360,13 @@ export struct BeansTab {
             .fontColor(this.beanLifeFilter === f ? this.t().screen : this.t().muted)
             .backgroundColor(this.beanLifeFilter === f ? this.t().ink : this.t().card)
             .border({ width: 1, color: this.beanLifeFilter === f ? this.t().ink : this.t().line })
-            .borderRadius(19).height(38).padding({ left: 14, right: 14 }).textAlign(TextAlign.Center)
+            .borderRadius(18).height(36).padding({ left: 14, right: 14 }).textAlign(TextAlign.Center)
             .onClick(() => {
               this.beanLifeFilter = f;
             })
         }, (f: string) => f)
       }
-      .height(38)
+      .height(36)
     }
     .width('100%').margin({ bottom: 10 }).scrollBar(BarState.Off)
   }
@@ -346,30 +377,30 @@ export struct BeansTab {
       this.cardTitle('机型预设包', '一份数据，两种用途')
       Row({ space: 8 }) {
         Button('专享\nKD-360X + DF64V3')
-          .layoutWeight(1).height(48).fontSize(11.5)
+          .layoutWeight(1).height(44).fontSize(11.5)
           .fontColor(this.presetId === 'kd360x' ? this.t().onBrand : this.t().ink)
           .backgroundColor(this.presetId === 'kd360x' ? this.t().brand : this.t().soft)
-          .borderRadius(8)
+          .borderRadius(12)
           .onClick(() => this.onSelectPreset('kd360x'))
         Button('通用\n任意意式机')
-          .layoutWeight(1).height(48).fontSize(11.5)
+          .layoutWeight(1).height(44).fontSize(11.5)
           .fontColor(this.presetId === 'generic' ? this.t().onBrand : this.t().ink)
           .backgroundColor(this.presetId === 'generic' ? this.t().brand : this.t().soft)
-          .borderRadius(8)
+          .borderRadius(12)
           .onClick(() => this.onSelectPreset('generic'))
       }
       .width('100%')
 
       TextInput({ text: this.espressoName, placeholder: '咖啡机' })
-        .height(36).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
-        .backgroundColor(this.t().field).borderRadius(7)
+        .height(40).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .backgroundColor(this.t().field).borderRadius(10)
         .margin({ top: 8 })
         .onChange((v: string) => {
           this.onChangeMachine(v, this.grinderName);
         })
       TextInput({ text: this.grinderName, placeholder: '磨豆机 / 刀盘' })
-        .height(36).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
-        .backgroundColor(this.t().field).borderRadius(7)
+        .height(40).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .backgroundColor(this.t().field).borderRadius(10)
         .margin({ top: 6 })
         .onChange((v: string) => {
           this.onChangeMachine(this.espressoName, v);
@@ -384,9 +415,9 @@ export struct BeansTab {
             Text(' ×').fontSize(12).fontColor(this.t().danger)
               .onClick(() => this.onDeleteMode(m))
           }
-          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+          .height(32).padding({ left: 12, right: 12 })
           .backgroundColor(this.t().chip)
-          .borderRadius(13)
+          .borderRadius(16)
           .margin({ right: 6, bottom: 6 })
         }, (m: string) => m)
       }
@@ -394,14 +425,14 @@ export struct BeansTab {
 
       Row({ space: 6 }) {
         TextInput({ text: this.newMode, placeholder: '新模式名，如：低温长萃' })
-          .layoutWeight(1).height(34).fontSize(12).fontColor(this.t().ink).placeholderColor(this.t().faint)
-          .backgroundColor(this.t().field).borderRadius(7)
+          .layoutWeight(1).height(40).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+          .backgroundColor(this.t().field).borderRadius(10)
           .onChange((v: string) => {
             this.newMode = v;
           })
         Button('添加')
           .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .height(34)
+          .height(36).borderRadius(18).width(72)
           .onClick(() => {
             const m: string = this.newMode.trim();
             if (m !== '') {
@@ -446,9 +477,9 @@ export struct BeansTab {
     }
     .cardBox(this.t().card, this.t().line)
 
-    Button(this.deviceOpen ? '▾ 收起设备与机型设置' : '▸ 设备与机型设置（通常设一次就不用动）')
-      .softBtn(this.t().soft, this.t().brand, this.t().line)
-      .width('100%').margin({ bottom: 10 })
+        Button(this.deviceOpen ? '▾ 收起设备与机型设置' : '▸ 设备与机型设置（通常设一次就不用动）')
+          .softBtn(this.t().soft, this.t().brand, this.t().line)
+          .width('100%').height(44).borderRadius(22).fontSize(13.5).margin({ bottom: 10 })
       .onClick(() => {
         this.deviceOpen = !this.deviceOpen;
       })
@@ -480,7 +511,7 @@ export struct BeansTab {
               .margin({ top: 6 })
             Button('新建第一支咖啡豆')
               .width(220).height(44).fontSize(14).fontColor(this.t().onBrand)
-              .backgroundColor(this.t().brand).borderRadius(21)
+              .backgroundColor(this.t().brand).borderRadius(22)
               .margin({ top: 18, bottom: 24 })
               .onClick(() => this.onNewBean())
           }

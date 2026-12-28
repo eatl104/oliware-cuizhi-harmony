@@ -9,7 +9,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { syncSystemBarTheme } from '../entryability/EntryAbility';
 import { DEFAULT_SYNC_URL, Repo, SyncOutcome } from '../data/Repo';
-import { loadAiApiKey, saveAiApiKey, SaveSecretResult } from '../data/SecretStore';
+import { loadAiApiKey, loadSyncToken, saveAiApiKey, saveSyncToken, SaveSecretResult } from '../data/SecretStore';
 import { cancelBeanPeakReminder, loadRestRules, syncScheduledReminders } from '../data/RestRuleStore';
 import {
   discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup,
@@ -37,6 +37,7 @@ import { SettingsSheet } from '../components/SettingsSheet';
 import { ShareCardOverlay } from '../components/ShareCardOverlay';
 
 const TAG: string = 'CuizhiIndex';
+const AUTO_BACKFILL_LIMIT: number = 30;
 
 @Extend(Text)
 function tinyText(muted: string) {
@@ -51,7 +52,7 @@ function softBtn(bg: string, ink: string, line: string) {
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(20)
+  .borderRadius(18)
   .border({ width: 1, color: line })
 }
 
@@ -114,11 +115,13 @@ struct Index {
   private startupSyncTimer: number = -1;
   private autoBackfillTimer: number = -1;
   private autoBackfillBusy: boolean = false;
+  private autoBackfillRetries: number = 0;
   private lastAutoBackfillAt: number = 0;
   private pageAlive: boolean = true;
   private docRev: number = 1;
   private lastSyncedRev: number = 0;
   private syncPending: boolean = false;
+  private syncTokenDirty: boolean = false;
   private aiKeyDirty: boolean = false;
 
   aboutToAppear(): void {
@@ -155,6 +158,7 @@ struct Index {
     this.aiBaseUrl = this.repo.getSetting('aiBaseUrl', '');
     this.aiModel = this.repo.getSetting('aiModel', 'deepseek-chat');
     this.hydrateAiKey(ctx);
+    this.hydrateSyncToken(ctx);
     this.loadRecentBeanColors();
 
     this.rebuildAnalytics();
@@ -265,6 +269,39 @@ struct Index {
     } catch (e) {
       const be = e as BusinessError;
       hilog.warn(0x0C0F, TAG, 'load ai key failed %{public}s', `${be.code}: ${be.message}`);
+    }
+  }
+
+  /** 同步口令由 Asset Store 加密保存；首次升级时从旧 Preferences 值迁移。 */
+  private async hydrateSyncToken(ctx: common.Context): Promise<void> {
+    try {
+      const token: string = await loadSyncToken(ctx);
+      if (!this.syncTokenDirty && token !== '' && token !== this.syncToken) {
+        this.syncToken = token;
+      } else if (!this.syncTokenDirty && token === '' && this.syncToken === '') {
+        this.syncToken = '';
+      }
+    } catch (e) {
+      const be = e as BusinessError;
+      hilog.warn(0x0C0F, TAG, 'load sync token failed %{public}s', `${be.code}: ${be.message}`);
+    }
+  }
+
+  private async persistSyncSettings(): Promise<void> {
+    this.repo.setSetting('url', this.syncUrl.trim());
+    this.syncTokenDirty = true;
+    if (this.ctx === null) {
+      return;
+    }
+    let res: SaveSecretResult = { ok: false, encrypted: false };
+    try {
+      res = await saveSyncToken(this.ctx, this.syncToken);
+    } catch (e) {
+      const be = e as BusinessError;
+      hilog.warn(0x0C0F, TAG, 'save sync token failed %{public}s', `${be.code}: ${be.message}`);
+    }
+    if (!res.ok) {
+      this.toast('保存同步口令失败，请重试');
     }
   }
 
@@ -921,13 +958,57 @@ struct Index {
       this.scheduleAutoBackfillMachineShots(2000, force);
       return;
     }
+    // 机器正在萃取/收尾/放水/冲洗时不打扰固件 HTTP 接口，稍后重试
+    const liveMachineState: number | undefined = AppStorage.get<number>('oliwareMachineState');
+    if (liveMachineState !== undefined && liveMachineState !== 0) {
+      if (this.autoBackfillRetries < 4) {
+        this.autoBackfillRetries++;
+        this.scheduleAutoBackfillMachineShots(5000, force);
+      }
+      return;
+    }
+    this.autoBackfillRetries = 0;
     this.autoBackfillBusy = true;
-    this.lastAutoBackfillAt = Date.now();
     try {
       const files: OliwareShotFile[] = await fetchOliwareShotList(host);
-      if (!this.pageAlive || files.length === 0) {
+      if (!this.pageAlive) {
         return;
       }
+      this.lastAutoBackfillAt = Date.now();
+      if (files.length === 0) {
+        return;
+      }
+      // 水位线：只自动补录上次检查之后的新记录；首次仅取最新 3 条，旧记录留给「记录」页手动补录
+      const watermark: string = this.repo.getSetting('autoBackfillWatermark', '').trim();
+      const firstRun: boolean = watermark === '';
+      const candidates: OliwareShotFile[] = [];
+      if (firstRun) {
+        for (let i: number = 0; i < Math.min(3, files.length); i++) {
+          candidates.push(files[i]);
+        }
+      } else {
+        let foundWatermark: boolean = false;
+        for (let i: number = 0; i < files.length; i++) {
+          if (files[i].f === watermark) {
+            foundWatermark = true;
+            break;
+          }
+          candidates.push(files[i]);
+          if (candidates.length >= AUTO_BACKFILL_LIMIT) {
+            break;
+          }
+        }
+        if (!foundWatermark) {
+          candidates.length = 0;
+          for (let i: number = 0; i < Math.min(3, files.length); i++) {
+            candidates.push(files[i]);
+          }
+        }
+      }
+      if (candidates.length === 0) {
+        return;
+      }
+      this.repo.setSetting('autoBackfillWatermark', files[0].f);
       const importedFiles: Set<string> = new Set<string>();
       for (let i: number = 0; i < this.doc.shots.length; i++) {
         const mf: string | undefined = this.doc.shots[i].machineShotFile;
@@ -958,8 +1039,8 @@ struct Index {
 
       const missing: OliwareShotFile[] = [];
       let taggedLiveCount: number = 0;
-      for (let i: number = 0; i < files.length; i++) {
-        const item: OliwareShotFile = files[i];
+      for (let i: number = 0; i < candidates.length; i++) {
+        const item: OliwareShotFile = candidates[i];
         if (importedFiles.has(item.f) || ignoredFiles.has(item.f)) {
           continue;
         }
@@ -1000,7 +1081,8 @@ struct Index {
       }
 
       const imported: ParsedOliwareShot[] = [];
-      for (let i: number = 0; i < missing.length; i++) {
+      const importLimit: number = Math.min(missing.length, AUTO_BACKFILL_LIMIT);
+      for (let i: number = 0; i < importLimit; i++) {
         if (!this.pageAlive) {
           return;
         }
@@ -1018,6 +1100,11 @@ struct Index {
         }
       }
 
+      // 首次自动补录只处理最近少量记录，明确提示更早记录可手动补录
+      if (firstRun && files.length > 3 && this.pageAlive) {
+        this.toast('已自动补录最近机内记录；更早记录可在「记录」页手动补录');
+      }
+
       if (!this.pageAlive) {
         return;
       }
@@ -1033,13 +1120,59 @@ struct Index {
     }
   }
 
+  private matchesLiveShot(p: ParsedOliwareShot): boolean {
+    if (p.shotTs === undefined || p.shotTs < 1700000000) {
+      return false;
+    }
+    const targetMs: number = p.shotTs * 1000;
+    for (let i: number = 0; i < this.doc.shots.length; i++) {
+      const s: Shot = this.doc.shots[i];
+      if (s.machineShotFile && s.machineShotFile !== '') {
+        continue;
+      }
+      const sMs: number = new Date(s.createdAt).getTime();
+      if (isNaN(sMs) || Math.abs(sMs - targetMs) > 90000) {
+        continue;
+      }
+      const sDur: number = Number(s.time) || (s.screenProfile ? s.screenProfile.duration : 0) || 0;
+      if (p.durationSec <= 0 || sDur <= 0 || Math.abs(sDur - p.durationSec) <= 4) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private handleBatchImportMachineShots(imported: ParsedOliwareShot[], isAuto: boolean = false): void {
     const curBean: Bean | null = this.currentBean();
     const beanId: string = curBean !== null ? curBean.id : '';
     const activeBatch: BeanBatch | null = curBean !== null ? activeBatchOf(curBean) : null;
     const nowMs: number = Date.now();
+    const existingFiles: Set<string> = new Set<string>();
+    for (let i: number = 0; i < this.doc.shots.length; i++) {
+      const mf: string | undefined = this.doc.shots[i].machineShotFile;
+      if (mf !== undefined && mf !== '') {
+        existingFiles.add(mf);
+      }
+    }
+    const ignoredFiles: Set<string> = this.loadIgnoredMachineShots();
     const created: Shot[] = [];
+    let skipped: number = 0;
     imported.forEach((p: ParsedOliwareShot, i: number) => {
+      const srcFile: string = (p.sourceFile || '').trim();
+      if (srcFile !== '' && (existingFiles.has(srcFile) || ignoredFiles.has(srcFile))) {
+        skipped++;
+        return;
+      }
+      if (this.matchesLiveShot(p)) {
+        if (srcFile !== '') {
+          existingFiles.add(srcFile);
+        }
+        skipped++;
+        return;
+      }
+      if (srcFile !== '') {
+        existingFiles.add(srcFile);
+      }
       const zhName: string = dispProfileName(p.profileName, this.doc.profileAliases);
       const createdIso: string = (p.shotTs !== undefined && p.shotTs >= 1700000000)
         ? new Date(p.shotTs * 1000).toISOString()
@@ -1081,11 +1214,18 @@ struct Index {
       };
       created.push(s);
     });
+    if (created.length === 0) {
+      if (!isAuto) {
+        this.toast(skipped > 0 ? '所选机内记录已导入或已忽略，无需重复补录' : '没有可补录的机内记录');
+      }
+      return;
+    }
     this.doc.shots = [...created, ...this.doc.shots].sort(
       (a: Shot, b: Shot) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
     this.commitDoc(false, false, true);
-    this.toast(isAuto ? `已自动补录 ${created.length} 条机内萃取记录` : `已批量补录 ${created.length} 条机内萃取记录`);
+    const skipPart: string = skipped > 0 ? `（跳过 ${skipped} 条重复）` : '';
+    this.toast(isAuto ? `已自动补录 ${created.length} 条机内萃取记录${skipPart}` : `已批量补录 ${created.length} 条机内萃取记录${skipPart}`);
   }
 
   private findCompareProfileFor(target: Shot): ScreenProfile | null {
@@ -1265,12 +1405,10 @@ struct Index {
       onToggleAutoSync: (on: boolean) => {
         this.autoSync = on;
         this.repo.setSetting('auto', on);
-        this.repo.setSetting('url', this.syncUrl.trim());
-        this.repo.setSetting('token', this.syncToken.trim());
+        this.persistSyncSettings();
       },
       onSyncNow: () => {
-        this.repo.setSetting('url', this.syncUrl.trim());
-        this.repo.setSetting('token', this.syncToken.trim());
+        this.persistSyncSettings();
         this.doSync(true);
       },
       onExportBackup: () => this.handleExportBackup(),
@@ -1366,12 +1504,12 @@ struct Index {
         .onChange((v: string) => { this.repurchaseNote = v; })
       Row({ space: 10 }) {
         Button('保存新批次')
-          .layoutWeight(1).height(42).fontSize(14)
-          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
+          .layoutWeight(1).height(44).fontSize(14)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(22)
           .onClick(() => this.handleSaveRepurchase())
         Button('取消')
           .softBtn(this.t().soft, this.t().muted, this.t().line)
-          .height(42).width(88)
+          .height(44).width(88).borderRadius(22).fontSize(14)
           .onClick(() => {
             this.repurchaseOpen = false;
             this.repurchaseBeanId = '';
@@ -1407,24 +1545,25 @@ struct Index {
       Blank()
       Row({ space: 8 }) {
         Text(this.syncLabel())
-          .fontSize(11)
+          .fontSize(11.5)
           .fontColor(this.syncing ? this.t().warn : (this.syncMsg === '已同步' ? this.t().ok : this.t().muted))
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .height(32).padding({ left: 12, right: 12 })
+          .textAlign(TextAlign.Center)
           .backgroundColor(this.syncMsg === '已同步' ? this.t().okbg : this.t().field)
           .border({ width: 1, color: this.syncMsg === '已同步' ? this.t().okline : this.t().line })
           .borderRadius(16)
           .onClick(() => this.doSync(true))
         Row() {
           SymbolGlyph($r('sys.symbol.gearshape'))
-            .fontSize(18)
+            .fontSize(20)
             .fontColor([this.t().ink])
         }
-        .width(34).height(34)
+        .width(44).height(44)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .backgroundColor(this.t().field)
         .border({ width: 1, color: this.t().line })
-        .borderRadius(17)
+        .borderRadius(22)
         .onClick(() => { this.settingsOpen = true; })
       }
     }
@@ -1523,7 +1662,6 @@ struct Index {
           currentBeanDefaultProfile: this.currentBean() !== null
             ? ((this.currentBean() as Bean).defaultProfile || '') : '',
           presetId: this.doc.presetId,
-          cmpBase: this.doc.cmpBase,
           espressoName: this.doc.machine.espresso,
           grinderName: this.doc.machine.grinder,
           schema: this.doc.schema,
@@ -1539,10 +1677,6 @@ struct Index {
           storeMedia: (u: string): string => this.repo.storeMediaRef(u),
           onOpenBeanPicker: () => { this.beanPickerOpen = true; },
           onOpenNewBean: () => this.openNewBeanSheet(),
-          onChangeCmpBase: (base: string) => {
-            this.doc.cmpBase = base;
-            this.commitDoc(false, true, true);
-          },
           onAddCustomTag: (w: string): boolean => {
             let exists: boolean = COMMON_TASTE.indexOf(w) >= 0;
             FLAVORS.forEach((g) => {
@@ -1742,7 +1876,8 @@ struct Index {
       // 4 个独立挂载点分别绑定原生 bindSheet，支持下拉关闭、键盘避让与宽屏居中模态
       Column().width(0).height(0)
         .bindSheet($$this.beanPickerOpen, this.beanPickerSheetBuilder(), {
-          height: SheetSize.LARGE,
+          width: this.isWide() ? 640 : '100%',
+          height: this.isWide() ? '92%' : SheetSize.LARGE,
           dragBar: true,
           showClose: false,
           preferType: SheetType.CENTER,
@@ -1752,7 +1887,8 @@ struct Index {
 
       Column().width(0).height(0)
         .bindSheet($$this.beanFormOpen, this.beanFormSheetBuilder(), {
-          height: SheetSize.LARGE,
+          width: this.isWide() ? 640 : '100%',
+          height: this.isWide() ? '92%' : SheetSize.LARGE,
           dragBar: true,
           showClose: false,
           preferType: SheetType.CENTER,
@@ -1762,7 +1898,8 @@ struct Index {
 
       Column().width(0).height(0)
         .bindSheet($$this.settingsOpen, this.settingsSheetBuilder(), {
-          height: SheetSize.LARGE,
+          width: this.isWide() ? 640 : '100%',
+          height: this.isWide() ? '92%' : SheetSize.LARGE,
           dragBar: true,
           showClose: false,
           preferType: SheetType.CENTER,
@@ -1772,6 +1909,7 @@ struct Index {
 
       Column().width(0).height(0)
         .bindSheet($$this.calibOpen, this.calibSheetBuilder(), {
+          width: this.isWide() ? 640 : '100%',
           height: SheetSize.FIT_CONTENT,
           dragBar: true,
           showClose: false,
@@ -1785,6 +1923,7 @@ struct Index {
 
       Column().width(0).height(0)
         .bindSheet($$this.repurchaseOpen, this.repurchaseSheetBuilder(), {
+          width: this.isWide() ? 640 : '100%',
           height: SheetSize.FIT_CONTENT,
           dragBar: true,
           showClose: false,
