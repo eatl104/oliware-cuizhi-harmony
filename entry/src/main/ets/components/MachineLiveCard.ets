@@ -680,7 +680,7 @@ export struct MachineLiveCard {
         this.finishRecording();
       }
     }
-    if (f.state === 3) {
+    if (f.state === 3 && this.prevState !== 3) {
       if (f.lastShotWeight !== undefined && f.lastShotWeight > 0) {
         this.heldYield = f.lastShotWeight;
       } else if (this.heldYield < 0 && f.scaleConnected) {
