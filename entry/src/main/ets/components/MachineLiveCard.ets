@@ -107,6 +107,10 @@ export struct MachineLiveCard {
   private previewStartMs: number = 0;
   private recStartWallMs: number = 0;
   private recPeakWeight: number = 0;
+  private recStartW: number = 0;
+  private recLastRawW: number = 0;
+  private recPress05Ms: number = -1;
+  private recScaleSeen: boolean = false;
   private recProfileName: string = '';
   private recBrewTarget: number = 0;
   private manualRec: boolean = false;
@@ -512,6 +516,10 @@ export struct MachineLiveCard {
     this.hasCurveData = false;
     this.recStartWallMs = Date.now();
     this.recPeakWeight = 0;
+    this.recStartW = 0;
+    this.recLastRawW = 0;
+    this.recPress05Ms = -1;
+    this.recScaleSeen = false;
     this.recProfileName = this.profileName;
     this.recBrewTarget = this.brewTarget;
     this.lastUiFlushMs = 0;
@@ -690,13 +698,47 @@ export struct MachineLiveCard {
       }
     }
 
+    const sampleMs: number = this.recording
+      ? (f.elapsedMs > 0 ? f.elapsedMs : Math.max(0, Date.now() - this.recStartWallMs))
+      : (this.previewStartMs > 0 ? Math.max(0, Date.now() - this.previewStartMs) : 0);
+
+    let netWeight: number | undefined = f.scaleConnected ? Math.round(Math.max(0, f.weight) * 10) / 10 : undefined;
+    if (this.recording) {
+      if (this.recPress05Ms < 0 && f.pressure >= 0.5) {
+        this.recPress05Ms = sampleMs;
+      }
+      const inCupGrace: boolean = (sampleMs <= 8000) && (this.recPress05Ms < 0 || sampleMs <= this.recPress05Ms + 1000);
+      if (f.scaleConnected) {
+        const rawW: number = f.weight;
+        if (!this.recScaleSeen) {
+          this.recScaleSeen = true;
+          this.recStartW = rawW;
+          this.recLastRawW = rawW;
+        } else if (inCupGrace) {
+          const cupMoved: boolean = (this.recPress05Ms < 0) ||
+            (Math.abs(rawW - this.recLastRawW) >= 2.0) ||
+            (rawW < this.recStartW - 0.3) ||
+            ((this.recStartW - rawW) >= 2.0 && Math.abs(rawW) <= 1.5);
+          if (cupMoved) {
+            this.recStartW = rawW;
+            this.recPeakWeight = 0;
+            this.recSamples.forEach((s: ScreenSample) => {
+              if (s.weight !== undefined) {
+                s.weight = 0;
+              }
+            });
+          }
+        }
+        this.recLastRawW = rawW;
+        netWeight = Math.round(Math.max(0, rawW - this.recStartW) * 10) / 10;
+      }
+    }
+
     const sample: ScreenSample = {
-      ms: this.recording
-        ? (f.elapsedMs > 0 ? f.elapsedMs : Math.max(0, Date.now() - this.recStartWallMs))
-        : (this.previewStartMs > 0 ? Math.max(0, Date.now() - this.previewStartMs) : 0),
+      ms: sampleMs,
       pressure: Math.round(f.pressure * 100) / 100,
       flow: Math.round(f.flow * 100) / 100,
-      weight: f.scaleConnected ? Math.round(Math.max(0, f.weight) * 10) / 10 : undefined,
+      weight: netWeight,
       groupTemp: f.groupTemp > 0 ? f.groupTemp : undefined,
       boilerTemp: f.boilerTemp > 0 ? f.boilerTemp : undefined,
       steamTemp: f.steamTemp > 0 ? f.steamTemp : undefined,
@@ -706,8 +748,8 @@ export struct MachineLiveCard {
     };
 
     if (this.recording) {
-      if (f.scaleConnected && f.weight > this.recPeakWeight) {
-        this.recPeakWeight = f.weight;
+      if (netWeight !== undefined && netWeight > this.recPeakWeight) {
+        this.recPeakWeight = netWeight;
       }
       this.recSamples.push(sample);
       if (this.recSamples.length > 600) {
@@ -752,7 +794,10 @@ export struct MachineLiveCard {
     if (this.scaleConnected !== f.scaleConnected) {
       this.scaleConnected = f.scaleConnected;
     }
-    const w1: number = Math.round(f.weight * 10) / 10;
+    const rawDispW: number = (this.recording && f.scaleConnected && this.recScaleSeen)
+      ? Math.max(0, f.weight - this.recStartW)
+      : f.weight;
+    const w1: number = Math.round(rawDispW * 10) / 10;
     if (this.weight !== w1) {
       this.weight = w1;
     }
