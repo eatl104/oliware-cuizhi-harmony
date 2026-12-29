@@ -34,12 +34,13 @@ function tinyText(muted: string) {
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
+  .type(ButtonType.Normal)
   .height(36)
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(18)
-  .border({ width: 1, color: line })
+  .border({ width: 1, color: line, radius: 10 })
+  .borderRadius(10)
 }
 
 @Component
@@ -479,6 +480,7 @@ export struct ScaleCard {
         .margin({ top: 8 })
 
         Button(this.brewArmed ? '结束萃取' : '开始萃取')
+          .type(ButtonType.Normal)
           .width('100%')
           .height(38)
           .fontSize(14)

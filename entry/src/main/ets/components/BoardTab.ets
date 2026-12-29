@@ -58,7 +58,7 @@ function cardBox(bg: string, line: string) {
 
 @Extend(Text)
 function tinyText(muted: string) {
-  .fontSize(11.5)
+  .fontSize(12)
   .fontColor(muted)
   .lineHeight(16)
 }
@@ -98,6 +98,8 @@ export struct BoardTab {
   @State selectedHmInfo: string = '';
   @State trendPoints: TrendPoint[] = [];
   @State profileRows: ProfileStatRow[] = [];
+  @State profileExpanded: boolean = false;
+  @State compareExpanded: boolean = false;
   @State @Watch('redrawTrend') trendW: number = 300;
 
   private trendSettings: RenderingContextSettings = new RenderingContextSettings(true);
@@ -200,18 +202,27 @@ export struct BoardTab {
     this.filteredAvgStar = starCnt > 0 ? `${(starSum / starCnt).toFixed(1)} ★` : '--';
     this.cleanPctText = withCurve > 0 ? `${Math.round(cleanCurve / withCurve * 100)}%` : '--';
 
-    // 2. 近 12 周（84 天）活动热力图（夏令时安全：用本地 Date.setDate 递推）
+    // 2. 近 12 周活动热力图：每列对齐日历周（周一→周日），最后一列为本周
     const now: Date = new Date();
     const cols: HeatmapCell[][] = [];
     let activeDays: number = 0;
     let maxDay: number = 0;
+    const todayMidnight: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayDow: number = now.getDay(); // 0=Sun..6=Sat
+    const toMonday: number = (todayDow + 6) % 7;
+    const firstMonday: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    firstMonday.setDate(firstMonday.getDate() - toMonday - 11 * 7);
     for (let col: number = 0; col < 12; col++) {
       const weekCells: HeatmapCell[] = [];
       for (let row: number = 0; row < 7; row++) {
         const idx: number = col * 7 + row;
-        const dt: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        dt.setDate(dt.getDate() - (83 - idx));
+        const dt: Date = new Date(firstMonday.getFullYear(), firstMonday.getMonth(), firstMonday.getDate());
+        dt.setDate(firstMonday.getDate() + idx);
         const key: string = iso(dt);
+        if (dt.getTime() > todayMidnight.getTime()) {
+          weekCells.push({ dateIso: key, count: 0, level: -1 });
+          continue;
+        }
         const c: number = dayCounts.get(key) || 0;
         if (c > 0) {
           activeDays++;
@@ -444,7 +455,7 @@ export struct BoardTab {
   @Builder
   cardTitle(title: string, mini: string) {
     Row() {
-      Text(title).fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+      Text(title).fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
       Blank()
       if (mini !== '') {
         Text(mini).tinyText(this.t().faint)
@@ -466,28 +477,30 @@ export struct BoardTab {
   @Builder
   kpiTile(label: string, val: string, valColor: string) {
     Column({ space: 2 }) {
-      Text(label).fontSize(11).fontColor(this.t().muted).maxLines(1)
-      Text(val).fontSize(17.5).fontWeight(FontWeight.Bold).fontColor(valColor).maxLines(1)
+      Text(label).fontSize(11).fontColor(this.t().muted).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(val)
+        .fontSize(15).minFontSize(12).maxFontSize(15.5)
+        .fontWeight(FontWeight.Bold).fontColor(valColor).maxLines(1)
     }
     .layoutWeight(1)
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 10, right: 8, top: 9, bottom: 9 })
+    .padding({ left: 8, right: 6, top: 8, bottom: 8 })
     .backgroundColor(this.t().soft)
-    .border({ width: 1, color: this.t().line })
+    .border({ width: 1, color: this.t().line, radius: 11 })
     .borderRadius(11)
   }
 
   @Builder
   beanFilterChip(label: string, beanId: string) {
     Text(label)
-      .fontSize(12)
+      .fontSize(11.5)
       .fontWeight(this.statsBeanId === beanId ? FontWeight.Bold : FontWeight.Normal)
       .fontColor(this.statsBeanId === beanId ? this.t().onBrand : this.t().muted)
-      .height(36).padding({ left: 12, right: 12 })
+      .height(28).padding({ left: 10, right: 10 })
       .textAlign(TextAlign.Center)
-      .backgroundColor(this.statsBeanId === beanId ? this.t().brand : this.t().field)
-      .border({ width: 1, color: this.statsBeanId === beanId ? this.t().brand : this.t().line })
-      .borderRadius(18)
+      .backgroundColor(this.statsBeanId === beanId ? this.t().brand : this.t().card)
+      .border({ width: 1, color: this.statsBeanId === beanId ? this.t().brand : this.t().line, radius: 8 })
+      .borderRadius(8)
       .maxLines(1)
       .onClick(() => {
         if (this.statsBeanId !== beanId) {
@@ -499,28 +512,40 @@ export struct BoardTab {
   @Builder
   statsOverviewCard() {
     Column() {
-      this.cardTitle('萃取统计看板', `${this.totalCups} 杯`)
+      if (this.isWide) {
+        this.cardTitle('萃取统计看板', `${this.totalCups} 杯`)
+      }
 
       // 豆子筛选胶囊条
-      Scroll() {
-        Row({ space: 6 }) {
-          this.beanFilterChip('全部豆子', '')
-          ForEach(this.beans, (b: Bean) => {
-            this.beanFilterChip(b.name, b.id)
-          }, (b: Bean) => `bf-${b.id}-${this.statsBeanId === b.id ? 1 : 0}`)
+      Row({ space: 6 }) {
+        Scroll() {
+          Row({ space: 6 }) {
+            this.beanFilterChip('全部豆子', '')
+            ForEach(this.beans, (b: Bean) => {
+              this.beanFilterChip(b.name, b.id)
+            }, (b: Bean) => `bf-${b.id}-${this.statsBeanId === b.id ? 1 : 0}`)
+          }
+          .justifyContent(FlexAlign.Start)
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .align(Alignment.Start)
+        .scrollBar(BarState.Off)
+        .layoutWeight(1)
+
+        if (!this.isWide) {
+          Text(`${this.totalCups} 杯`).fontSize(11).fontColor(this.t().faint)
         }
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
       .width('100%')
+      .alignItems(VerticalAlign.Center)
       .margin({ bottom: 10 })
 
-      // 4 格核心 KPI
+      // 4 格核心 KPI（外屏与内屏半栏均约 320–340vp，统一使用简洁标签避免截断）
       Row({ space: 6 }) {
-        this.kpiTile('累计记录', `${this.totalCups} 杯`, this.t().ink)
+        this.kpiTile('累计', `${this.totalCups} 杯`, this.t().ink)
         this.kpiTile('近 7 天', `${this.last7Cups} 杯`, this.t().brand)
-        this.kpiTile('平均评分', this.filteredAvgStar, '#B37D2B')
-        this.kpiTile('无通道率', this.cleanPctText, this.t().ok)
+        this.kpiTile('均分', this.filteredAvgStar, '#B37D2B')
+        this.kpiTile('无通道', this.cleanPctText, this.t().ok)
       }
       .width('100%')
 
@@ -529,12 +554,13 @@ export struct BoardTab {
       }
     }
     .cardBox(this.t().card, this.t().line)
+    .constraintSize(this.isWide ? { minHeight: 168 } : {})
   }
 
   @Builder
   heatmapCard() {
     Column() {
-      this.cardTitle('近 12 周萃取热力图', `活跃 ${this.hmActiveDays} 天 · 最高 ${this.hmMaxDay} 杯`)
+      this.cardTitle('近 12 周热力图', `活跃 ${this.hmActiveDays} 天 · 最高 ${this.hmMaxDay} 杯`)
 
       Row({ space: 4 }) {
         ForEach(this.hmCols, (week: HeatmapCell[], colIdx: number) => {
@@ -543,13 +569,16 @@ export struct BoardTab {
               Column()
                 .width('100%')
                 .aspectRatio(1)
-                .backgroundColor(this.hmColor(cell.level))
+                .backgroundColor(cell.level < 0 ? Color.Transparent : this.hmColor(cell.level))
                 .borderRadius(3.5)
                 .border({
-                  width: this.selectedHmInfo.indexOf(cell.dateIso) === 0 ? 1.5 : 0,
+                  width: cell.level >= 0 && this.selectedHmInfo.indexOf(cell.dateIso) === 0 ? 1.5 : 0,
                   color: this.t().brand
                 })
                 .onClick(() => {
+                  if (cell.level < 0) {
+                    return;
+                  }
                   this.selectedHmInfo = `${cell.dateIso}：${cell.count} 杯`;
                 })
             }, (cell: HeatmapCell) => `${cell.dateIso}-${cell.count}-${this.selectedHmInfo.indexOf(cell.dateIso) === 0 ? 1 : 0}`)
@@ -561,10 +590,11 @@ export struct BoardTab {
       .margin({ top: 2, bottom: 8 })
 
       Row() {
-        Text(this.selectedHmInfo !== '' ? this.selectedHmInfo : '点击方块查看当日杯数')
+        Text(this.selectedHmInfo !== '' ? this.selectedHmInfo : '点击方块查当日杯数')
           .tinyText(this.t().muted)
           .layoutWeight(1)
           .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
         Row({ space: 3 }) {
           Text('少').fontSize(10).fontColor(this.t().faint)
           ForEach([0, 1, 2, 3, 4], (lv: number) => {
@@ -584,19 +614,20 @@ export struct BoardTab {
     .padding(14)
     .backgroundColor(this.t().card)
     .borderRadius(16)
-    .border({ width: 1, color: this.t().line })
+    .border({ width: 1, color: this.t().line, radius: 16 })
+    .constraintSize(this.isWide ? { minHeight: 244 } : {})
   }
 
   @Builder
   trendCard() {
     Column() {
-      Row({ space: 8 }) {
-        Text('近 20 杯萃取趋势').fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+      Row({ space: 6 }) {
+        Text('近 20 杯趋势').fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink).maxLines(1)
         Blank()
-        Row({ space: 8 }) {
-          Text('— 时长').fontSize(10.5).fontColor('#0284C7')
-          Text('-- 首滴').fontSize(10.5).fontColor('#059669')
-          Text('— 评分').fontSize(10.5).fontColor('#B37D2B')
+        Row({ space: 5 }) {
+          Text('— 时长').fontSize(10.5).fontColor('#0284C7').maxLines(1)
+          Text('-- 首滴').fontSize(10.5).fontColor('#059669').maxLines(1)
+          Text('— 评分').fontSize(10.5).fontColor('#B37D2B').maxLines(1)
         }
       }
       .width('100%')
@@ -604,7 +635,7 @@ export struct BoardTab {
 
       Canvas(this.trendCtx)
         .width('100%')
-        .height(168)
+        .height(190)
         .backgroundColor(this.t().soft)
         .borderRadius(10)
         .onReady(() => {
@@ -617,13 +648,17 @@ export struct BoardTab {
             this.trendW = w;
           }
         })
+      if (this.isWide) {
+        Blank()
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .padding(14)
     .backgroundColor(this.t().card)
     .borderRadius(16)
-    .border({ width: 1, color: this.t().line })
+    .border({ width: 1, color: this.t().line, radius: 16 })
+    .constraintSize(this.isWide ? { minHeight: 244 } : {})
   }
 
   @Builder
@@ -635,40 +670,48 @@ export struct BoardTab {
       } else {
         // 表头
         Row() {
-          Text('方案').fontSize(11.5).fontColor(this.t().faint).layoutWeight(2.1)
-          Text('杯数').fontSize(11.5).fontColor(this.t().faint).layoutWeight(0.8).textAlign(TextAlign.Center)
-          Text('均时').fontSize(11.5).fontColor(this.t().faint).layoutWeight(1).textAlign(TextAlign.Center)
-          Text('均重').fontSize(11.5).fontColor(this.t().faint).layoutWeight(1).textAlign(TextAlign.Center)
-          Text('均分').fontSize(11.5).fontColor(this.t().faint).layoutWeight(1).textAlign(TextAlign.Center)
-          Text('通道率').fontSize(11.5).fontColor(this.t().faint).layoutWeight(1).textAlign(TextAlign.End)
+          Text('方案').fontSize(11.5).fontColor(this.t().faint).layoutWeight(1.8).maxLines(1)
+          Text('杯数').fontSize(11.5).fontColor(this.t().faint).layoutWeight(0.8).textAlign(TextAlign.Center).maxLines(1)
+          Text('均时').fontSize(11.5).fontColor(this.t().faint).layoutWeight(1.1).textAlign(TextAlign.Center).maxLines(1)
+          Text('均重').fontSize(11.5).fontColor(this.t().faint).layoutWeight(1.15).textAlign(TextAlign.Center).maxLines(1)
+          Text('均分').fontSize(11.5).fontColor(this.t().faint).layoutWeight(0.85).textAlign(TextAlign.Center).maxLines(1)
+          Text('通道').fontSize(11.5).fontColor(this.t().faint).layoutWeight(0.95).textAlign(TextAlign.End).maxLines(1)
         }
         .width('100%')
         .padding({ bottom: 6 })
         .border({ width: { bottom: 1 }, color: this.t().line })
 
-        ForEach(this.profileRows, (row: ProfileStatRow) => {
+        ForEach(this.profileExpanded ? this.profileRows : this.profileRows.slice(0, 4), (row: ProfileStatRow) => {
           Row() {
             Text(row.name)
               .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
-              .layoutWeight(2.1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1.8).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(`${row.count}`)
-              .fontSize(12).fontColor(this.t().muted).layoutWeight(0.8).textAlign(TextAlign.Center)
+              .fontSize(11.5).fontColor(this.t().muted).layoutWeight(0.8).textAlign(TextAlign.Center).maxLines(1)
             Text(row.avgTime)
-              .fontSize(12).fontColor(this.t().ink).layoutWeight(1).textAlign(TextAlign.Center)
+              .fontSize(11.5).minFontSize(10).maxFontSize(11.5).fontColor(this.t().ink).layoutWeight(1.1).textAlign(TextAlign.Center).maxLines(1)
             Text(row.avgWeight)
-              .fontSize(12).fontColor(this.t().ink).layoutWeight(1).textAlign(TextAlign.Center)
+              .fontSize(11.5).minFontSize(10).maxFontSize(11.5).fontColor(this.t().ink).layoutWeight(1.15).textAlign(TextAlign.Center).maxLines(1)
             Text(row.avgStar)
-              .fontSize(12).fontColor('#B37D2B').layoutWeight(1).textAlign(TextAlign.Center)
+              .fontSize(11.5).fontColor('#B37D2B').layoutWeight(0.85).textAlign(TextAlign.Center).maxLines(1)
             Text(row.chanPct)
-              .fontSize(12)
+              .fontSize(11.5).minFontSize(10).maxFontSize(11.5)
               .fontWeight(row.chanRateNum >= 30 ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(row.chanRateNum >= 30 ? this.t().warn : (row.chanRateNum === 0 ? this.t().ok : this.t().muted))
-              .layoutWeight(1).textAlign(TextAlign.End)
+              .layoutWeight(0.95).textAlign(TextAlign.End).maxLines(1)
           }
           .width('100%')
-          .padding({ top: 8, bottom: 8 })
+          .padding({ top: 7, bottom: 7 })
           .border({ width: { bottom: 1 }, color: this.t().line })
         }, (row: ProfileStatRow) => `pf-${row.name}-${row.count}-${row.chanPct}`)
+
+        if (this.profileRows.length > 4) {
+          Text(this.profileExpanded ? '▴ 收起方案列表' : `▾ 展开全部 ${this.profileRows.length} 个方案`)
+            .fontSize(12).fontColor(this.t().brand)
+            .width('100%').textAlign(TextAlign.Center)
+            .padding({ top: 8, bottom: 2 })
+            .onClick(() => { this.profileExpanded = !this.profileExpanded; })
+        }
       }
     }
     .cardBox(this.t().card, this.t().line)
@@ -685,11 +728,11 @@ export struct BoardTab {
       .width('100%')
       Row() {
         Text(`研磨度 ${best.grind} · ${best.temp}℃ · ${best.time}s`)
-          .fontSize(11.5).fontColor(this.t().muted)
+          .fontSize(12).fontColor(this.t().muted)
       }
       .width('100%').margin({ top: 3 })
       Text(`${best.mode} · ${segBrief(shotRow(best))}`)
-        .fontSize(11.5).fontColor(this.t().ink).margin({ top: 2 })
+        .fontSize(12).fontColor(this.t().ink).margin({ top: 2 })
       Text(`粉液比 ${derive(best.dose, best.yield, best.time).ratio} · 预浸 ${preShort(best.pre)}`)
         .tinyText(this.t().faint).margin({ top: 2 })
     }
@@ -700,147 +743,212 @@ export struct BoardTab {
     .onClick(() => this.onOpenDetail(best.id))
   }
 
+  @Builder
+  stabilityCard() {
+    Column() {
+      this.cardTitle('萃取稳定性', `基于 ${this.curveCount} 杯`)
+      Row({ space: 6 }) {
+        this.kpiTile('稳定率', `${this.stablePct}%`, this.stablePct >= 80 ? this.t().ok : this.t().warn)
+        this.kpiTile('均首滴', this.avgFirstDripSec > 0 ? `${this.avgFirstDripSec.toFixed(1)}s` : '—', this.t().ink)
+        this.kpiTile('均液流', this.avgLiquidFlow > 0 ? `${this.avgLiquidFlow.toFixed(1)} g/s` : '—', this.t().brand)
+      }
+      .width('100%')
+      Row() {
+        Row()
+          .width(`${Math.max(4, Math.min(100, this.stablePct))}%`)
+          .height(6).backgroundColor(this.stablePct >= 80 ? this.t().ok : this.t().warn).borderRadius(3)
+      }
+      .width('100%').height(6).backgroundColor(this.t().chip).borderRadius(3).margin({ top: 10 })
+      Blank()
+      Text(this.channelingCount > 0
+        ? `共检测到 ${this.channelingCount} 杯疑似通道，可回看阻力曲线复盘。`
+        : '全部已录制曲线均未检出明显通道效应。')
+        .tinyText(this.channelingCount > 0 ? this.t().warn : this.t().ok)
+        .margin({ top: 8 })
+    }
+    .cardBox(this.t().card, this.t().line)
+    .constraintSize(this.isWide ? { minHeight: 168 } : {})
+  }
+
+  @Builder
+  bestBeansCard() {
+    Column() {
+      this.cardTitle('各豆最佳参数', '取满意度最高的一杯')
+      ForEach(this.beansWithShots(), (b: Bean) => {
+        if (this.getBestShot(b.id) !== undefined) {
+          this.bestBlock(b, this.getBestShot(b.id) as Shot)
+        }
+      }, (b: Bean) => `${b.id}-${this.rev}`)
+    }
+    .cardBox(this.t().card, this.t().line)
+  }
+
+  @Builder
+  sensoryCard() {
+    Column() {
+      this.cardTitle('五维风味画像', '最优杯平均')
+      if (this.sensoryCount === 0) {
+        Text('还没有打过 4 星以上并做五维打分的杯。细化品鉴后这里会出现画像。')
+          .tinyText(this.t().muted)
+      } else {
+        Text(`基于你最满意的 ${this.sensoryCount} 杯（≥4 星）· 越大表示该味道越强`)
+          .tinyText(this.t().faint).margin({ bottom: 6 })
+        ForEach(SENS, (s: SensorDef) => {
+          Row() {
+            Text(s.label).fontSize(12).fontColor(this.t().muted).width(52)
+            Row() {
+              Row().width(`${sensorOf(this.sensoryAvg, s.key) / 5 * 100}%`)
+                .height(8).backgroundColor(this.t().brand2).borderRadius(4)
+            }
+            .layoutWeight(1).height(8).backgroundColor(this.t().chip).borderRadius(4)
+            Text(`${sensorOf(this.sensoryAvg, s.key).toFixed(1)}`)
+              .fontSize(11).fontColor(this.t().ink).width(30)
+              .textAlign(TextAlign.End)
+          }
+          .width('100%').margin({ top: 6 })
+        }, (s: SensorDef) => `a-${s.key}`)
+      }
+    }
+    .cardBox(this.t().card, this.t().line)
+  }
+
+  @Builder
+  topTastesCard() {
+    Column() {
+      this.cardTitle('最常出现风味', '全部记录')
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.topTastes, (tc: TasteCount) => {
+          Text(`${tc.word} ${tc.count}`)
+            .fontSize(12).fontColor(this.t().ink)
+            .backgroundColor(this.t().chip)
+            .border({ width: 1, color: this.t().line })
+            .borderRadius(14)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .margin({ right: 6, bottom: 6 })
+        }, (tc: TasteCount) => `t-${tc.word}-${tc.count}`)
+      }
+      .width('100%')
+      if (this.topTastes.length === 0) {
+        Text('还没有填风味词。').tinyText(this.t().muted)
+      }
+    }
+    .cardBox(this.t().card, this.t().line)
+  }
+
+  @Builder
+  sameBeanCompareCard() {
+    Column() {
+      this.cardTitle('同豆对比', '至少 2 杯')
+      ForEach(this.compareExpanded ? this.beansWithMultiShots() : this.beansWithMultiShots().slice(0, 1), (b: Bean) => {
+        Row() {
+          Text(b.name)
+            .fontSize(12.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(`共 ${this.getBeanShots(b.id).length} 杯`).fontSize(11).fontColor(this.t().faint)
+        }
+        .width('100%').margin({ top: 2, bottom: 6 })
+
+        ForEach(this.getBeanShots(b.id).slice(0, this.compareExpanded ? 5 : 3), (r: Shot, i: number) => {
+          Row({ space: 7 }) {
+            Text(`第${i + 1}杯`)
+              .fontSize(10.5).fontWeight(i === 0 ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(i === 0 ? this.t().brand : this.t().muted)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .backgroundColor(i === 0 ? this.t().soft : this.t().chip)
+              .border({ width: 1, color: this.t().line, radius: 6 })
+              .borderRadius(6)
+            Text(`${r.grind !== '' ? `研磨 ${r.grind} · ` : ''}${r.temp}℃ · ${r.time}s${r.yield !== '' ? ` · ${r.yield}g` : ''}`)
+              .fontSize(11.5).fontColor(this.t().ink).layoutWeight(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(iso(new Date(r.createdAt)).slice(5)).fontSize(10.5).fontColor(this.t().faint)
+          }
+          .width('100%')
+          .padding({ left: 8, right: 8, top: 7, bottom: 7 })
+          .backgroundColor(this.t().field)
+          .borderRadius(9)
+          .margin({ bottom: 6 })
+          .onClick(() => this.onOpenDetail(r.id))
+        }, (r: Shot) => `cmp-${r.id}-${r.updatedAt}`)
+      }, (b: Bean) => `cmpb-${b.id}-${this.rev}-${this.compareExpanded ? 1 : 0}`)
+
+      if (this.beansWithMultiShots().length > 1 || (this.beansWithMultiShots().length === 1 && this.getBeanShots(this.beansWithMultiShots()[0].id).length > 3)) {
+        Text(this.compareExpanded ? '▴ 收起同豆对比' : `▾ 展开全部 ${this.beansWithMultiShots().length} 支豆对比`)
+          .fontSize(12).fontColor(this.t().brand)
+          .width('100%').textAlign(TextAlign.Center)
+          .padding({ top: 4, bottom: 2 })
+          .onClick(() => { this.compareExpanded = !this.compareExpanded; })
+      }
+    }
+    .cardBox(this.t().card, this.t().line)
+  }
+
   build() {
     Scroll() {
       Column() {
         if (this.shotsCount === 0) {
-          Text('还没有记录。先到「记一杯」存几杯，这里会自动画出对比看板。')
+          Text('还没有记录。先到「萃取」存几杯，这里会自动画出对比看板。')
             .tinyText(this.t().muted).width('100%').padding(16)
-        } else {
-          // 1. 萃取统计看板总览 + 豆子筛选 + 4 格 KPI
-          this.statsOverviewCard()
-
-          // 2. 近 12 周热力图 + 近 20 杯萃取趋势（宽屏双列并排，窄屏上下堆叠）
-          if (this.isWide) {
-            Row({ space: 10 }) {
-              Column() {
-                this.heatmapCard()
-              }.layoutWeight(1)
-              Column() {
-                this.trendCard()
-              }.layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Top)
-            .margin({ bottom: 10 })
-          } else {
-            Column({ space: 10 }) {
-              this.heatmapCard()
-              this.trendCard()
-            }
-            .width('100%')
-            .margin({ bottom: 10 })
-          }
-
-          // 3. 各方案表现统计表
-          this.profileTableCard()
-
-          // 4. 既有深度分析卡
+        } else if (this.isWide) {
+          // 严格对齐原型 2 列 Bento 布局：Row1 统计+稳定性，Row2 热力图+趋势图，Row3 方案表现+同豆对比，Row4 各豆最佳+风味画像
           if (this.curveCount > 0) {
+            Row({ space: 12 }) {
+              Column() { this.statsOverviewCard() }.layoutWeight(1)
+              Column() { this.stabilityCard() }.layoutWeight(1)
+            }
+            .width('100%').alignItems(VerticalAlign.Top)
+          } else {
+            this.statsOverviewCard()
+          }
+
+          Row({ space: 12 }) {
+            Column() { this.heatmapCard() }.layoutWeight(1)
+            Column() { this.trendCard() }.layoutWeight(1)
+          }
+          .width('100%').alignItems(VerticalAlign.Top).margin({ bottom: 10 })
+
+          Row({ space: 12 }) {
+            Column() { this.profileTableCard() }.layoutWeight(1)
+            Column() { this.sameBeanCompareCard() }.layoutWeight(1)
+          }
+          .width('100%').alignItems(VerticalAlign.Top)
+
+          Row({ space: 12 }) {
             Column() {
-              this.cardTitle('萃取稳定性（曲线分析）', `基于 ${this.curveCount} 杯曲线`)
-              Row() {
-                this.statBox('稳定萃取率', `${this.stablePct}%`)
-                this.statBox('平均首滴', this.avgFirstDripSec > 0 ? `${this.avgFirstDripSec.toFixed(1)}s` : '—')
-                this.statBox('平均液流', this.avgLiquidFlow > 0 ? `${this.avgLiquidFlow.toFixed(1)} g/s` : '—')
-              }
-              .width('100%')
-              Row() {
-                Row()
-                  .width(`${Math.max(4, Math.min(100, this.stablePct))}%`)
-                  .height(8).backgroundColor(this.stablePct >= 80 ? this.t().ok : this.t().warn).borderRadius(4)
-              }
-              .width('100%').height(8).backgroundColor(this.t().chip).borderRadius(4).margin({ top: 10 })
-              Text(this.channelingCount > 0
-                ? `共检测到 ${this.channelingCount} 杯疑似通道效应，可回看阻力曲线复盘布粉/压粉。`
-                : '全部已录制曲线均未检出明显通道效应，出液表现稳定。')
-                .tinyText(this.channelingCount > 0 ? this.t().warn : this.t().ok)
-                .margin({ top: 6 })
+              this.bestBeansCard()
             }
-            .cardBox(this.t().card, this.t().line)
-          }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
 
-          Column() {
-            this.cardTitle('各豆最佳参数', '取满意度最高的一杯')
-            ForEach(this.beansWithShots(), (b: Bean) => {
-              if (this.getBestShot(b.id) !== undefined) {
-                this.bestBlock(b, this.getBestShot(b.id) as Shot)
-              }
-            }, (b: Bean) => `${b.id}-${this.rev}`)
-          }
-          .cardBox(this.t().card, this.t().line)
-
-          Column() {
-            this.cardTitle('五维风味画像', '最优杯平均')
-            if (this.sensoryCount === 0) {
-              Text('还没有打过 4 星以上并做五维打分的杯。细化品鉴后这里会出现画像。')
-                .tinyText(this.t().muted)
-            } else {
-              Text(`基于你最满意的 ${this.sensoryCount} 杯（≥4 星）· 越大表示该味道越强`)
-                .tinyText(this.t().faint).margin({ bottom: 6 })
-              ForEach(SENS, (s: SensorDef) => {
-                Row() {
-                  Text(s.label).fontSize(11.5).fontColor(this.t().muted).width(52)
-                  Row() {
-                    Row().width(`${sensorOf(this.sensoryAvg, s.key) / 5 * 100}%`)
-                      .height(8).backgroundColor(this.t().brand2).borderRadius(4)
-                  }
-                  .layoutWeight(1).height(8).backgroundColor(this.t().chip).borderRadius(4)
-                  Text(`${sensorOf(this.sensoryAvg, s.key).toFixed(1)}`)
-                    .fontSize(11).fontColor(this.t().ink).width(30)
-                    .textAlign(TextAlign.End)
-                }
-                .width('100%').margin({ top: 6 })
-              }, (s: SensorDef) => `a-${s.key}`)
+            Column() {
+              this.sensoryCard()
+              this.topTastesCard()
             }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
           }
-          .cardBox(this.t().card, this.t().line)
-
-          Column() {
-            this.cardTitle('最常出现风味', '全部记录')
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(this.topTastes, (tc: TasteCount) => {
-                Text(`${tc.word} ${tc.count}`)
-                  .fontSize(12).fontColor(this.t().ink)
-                  .backgroundColor(this.t().chip).borderRadius(13)
-                  .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-                  .margin({ right: 6, bottom: 6 })
-              }, (tc: TasteCount) => `t-${tc.word}-${tc.count}`)
-            }
-            .width('100%')
-            if (this.topTastes.length === 0) {
-              Text('还没有填风味词。').tinyText(this.t().muted)
-            }
+          .width('100%').alignItems(VerticalAlign.Top)
+        } else {
+          this.statsOverviewCard()
+          if (this.curveCount > 0) {
+            this.stabilityCard()
           }
-          .cardBox(this.t().card, this.t().line)
-
-          Column() {
-            this.cardTitle('同豆对比', '每支豆至少 2 杯')
-            ForEach(this.beansWithMultiShots(), (b: Bean) => {
-              Text(`${b.name} 共 ${this.getBeanShots(b.id).length} 杯`)
-                .fontSize(12.5).fontWeight(FontWeight.Bold)
-                .fontColor(this.t().ink).margin({ top: 6 })
-              ForEach(this.getBeanShots(b.id).slice(0, 5), (r: Shot, i: number) => {
-                Row() {
-                  Text(i === 0 ? '这一杯' : (i === 1 ? '上一杯' : `第 ${i + 1} 杯前`))
-                    .fontSize(11.5).fontColor(this.t().brand).width(58)
-                  Text(`研磨 ${r.grind} · ${r.temp}℃ · ${r.time}s · ${starStr(r.star)}`)
-                    .fontSize(11.5).fontColor(this.t().muted).layoutWeight(1)
-                  Text(iso(new Date(r.createdAt))).tinyText(this.t().faint)
-                }
-                .width('100%').margin({ top: 4 })
-                .onClick(() => this.onOpenDetail(r.id))
-              }, (r: Shot) => `cmp-${r.id}-${r.updatedAt}`)
-            }, (b: Bean) => `cmpb-${b.id}-${this.rev}`)
+          Column({ space: 10 }) {
+            this.heatmapCard()
+            this.trendCard()
           }
-          .cardBox(this.t().card, this.t().line)
+          .width('100%').margin({ bottom: 10 })
+          this.profileTableCard()
+          this.sameBeanCompareCard()
+          this.bestBeansCard()
+          this.sensoryCard()
+          this.topTastesCard()
         }
         Blank().height(14)
       }
       .width('100%')
-      .constraintSize({ minHeight: '100%', maxWidth: this.isWide ? 1040 : 1200 })
+      .constraintSize({ minHeight: '100%', maxWidth: 1080 })
       .justifyContent(FlexAlign.Start)
-      .padding({ left: this.isWide ? 22 : 12, right: this.isWide ? 22 : 12, top: this.isWide ? 18 : 12 })
+      .padding({ left: this.isWide ? 16 : 12, right: this.isWide ? 16 : 12, top: this.isWide ? 14 : 12 })
     }
     .width('100%').height('100%').scrollBar(BarState.Off)
   }

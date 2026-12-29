@@ -11,12 +11,14 @@ import {
   BeanLabelPage, ensureBluetoothPermission, hasBluetoothPermission, isBluetoothOn, listPairedPrinters,
   PairedBtDevice, printToBrotherP300BT
 } from '../data/BrotherPrinter';
+import { recordRecentError } from '../data/ErrorCenter';
 import { Bean, RestRuleItem, Theme, themeOf } from '../model/Model';
 import { addDaysIso, daysSince, dispProfileName, effectiveRestWindow, iso, todayIso } from '../model/Logic';
 
 const MAX_SPLIT_PACKS: number = 20;
 const LABEL_PREF_NAME: string = 'cuizhi_label_prefs';
 const LABEL_TEMPLATE_KEY: string = 'template_json';
+const LABEL_PRESETS_KEY: string = 'presets_json';
 
 interface LabelTemplateRaw {
   tapeWidthMm?: number;
@@ -28,6 +30,7 @@ interface LabelTemplateRaw {
   includeBatch?: boolean;
   includeProfile?: boolean;
   includeThawWarn?: boolean;
+  includeThawTip?: boolean;
   copies?: number;
   packMode?: string;
   packCount?: number;
@@ -35,6 +38,7 @@ interface LabelTemplateRaw {
 }
 
 interface LabelTemplateSave {
+  name?: string;
   tapeWidthMm: number;
   autoCut: boolean;
   doseG: string;
@@ -44,6 +48,7 @@ interface LabelTemplateSave {
   includeBatch: boolean;
   includeProfile: boolean;
   includeThawWarn: boolean;
+  includeThawTip: boolean;
   copies: number;
   packMode: string;
   packCount: number;
@@ -61,6 +66,9 @@ export struct LabelPrintSheet {
   onToast: (msg: string) => void = () => {};
 
   @State line1: string = '';
+  @State presets: LabelTemplateSave[] = [];
+  @State presetName: string = '';
+  @State previewIdx: number = 0;
   @State packMode: string = 'whole'; // whole | split
   @State totalG: string = '';
   @State packCount: number = 2;
@@ -74,6 +82,7 @@ export struct LabelPrintSheet {
   @State includeBatch: boolean = true;
   @State includeProfile: boolean = true;
   @State includeThawWarn: boolean = true;
+  @State includeThawTip: boolean = false;
   @State tapeWidthMm: number = 12;
   @State copies: number = 1;
   @State autoCut: boolean = true;
@@ -128,6 +137,7 @@ export struct LabelPrintSheet {
       if (typeof j.includeBatch === 'boolean') { this.includeBatch = j.includeBatch; }
       if (typeof j.includeProfile === 'boolean') { this.includeProfile = j.includeProfile; }
       if (typeof j.includeThawWarn === 'boolean') { this.includeThawWarn = j.includeThawWarn; }
+      if (typeof j.includeThawTip === 'boolean') { this.includeThawTip = j.includeThawTip; }
       if (typeof j.copies === 'number' && isFinite(j.copies)) {
         this.copies = Math.max(1, Math.min(10, Math.round(j.copies)));
       }
@@ -137,6 +147,18 @@ export struct LabelPrintSheet {
       if (typeof j.evenSplit === 'boolean') { this.evenSplit = j.evenSplit; }
       if (j.packMode === 'whole' || j.packMode === 'split') { this.packMode = j.packMode; }
       this.syncSplitWeights();
+      const rawPresets: string = String(await pref.get(LABEL_PRESETS_KEY, '[]'));
+      const arr: LabelTemplateSave[] = JSON.parse(rawPresets) as LabelTemplateSave[];
+      if (Array.isArray(arr)) {
+        const clean: LabelTemplateSave[] = [];
+        for (let i: number = 0; i < arr.length && i < 10; i++) {
+          const it: LabelTemplateSave = arr[i];
+          if (it !== null && typeof it === 'object' && typeof it.name === 'string' && it.name.trim() !== '') {
+            clean.push(it);
+          }
+        }
+        this.presets = clean;
+      }
     } catch (_e) {
       // 首次使用无模板时忽略
     }
@@ -156,12 +178,102 @@ export struct LabelPrintSheet {
         includeBatch: this.includeBatch,
         includeProfile: this.includeProfile,
         includeThawWarn: this.includeThawWarn,
+        includeThawTip: this.includeThawTip,
         copies: this.copies,
         packMode: this.packMode,
         packCount: this.packCount,
         evenSplit: this.evenSplit
       };
       await pref.put(LABEL_TEMPLATE_KEY, JSON.stringify(saved));
+      await pref.flush();
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  private applyTemplate(t: LabelTemplateSave): void {
+    if (t.tapeWidthMm === 6 || t.tapeWidthMm === 9 || t.tapeWidthMm === 12) {
+      this.tapeWidthMm = t.tapeWidthMm;
+    }
+    if (typeof t.autoCut === 'boolean') { this.autoCut = t.autoCut; }
+    if (typeof t.doseG === 'string') { this.doseG = t.doseG; }
+    if (typeof t.includeAge === 'boolean') { this.includeAge = t.includeAge; }
+    if (typeof t.includeBestBefore === 'boolean') { this.includeBestBefore = t.includeBestBefore; }
+    if (typeof t.includeFreezeDate === 'boolean') { this.includeFreezeDate = t.includeFreezeDate; }
+    if (typeof t.includeBatch === 'boolean') { this.includeBatch = t.includeBatch; }
+    if (typeof t.includeProfile === 'boolean') { this.includeProfile = t.includeProfile; }
+    if (typeof t.includeThawWarn === 'boolean') { this.includeThawWarn = t.includeThawWarn; }
+    if (typeof t.includeThawTip === 'boolean') { this.includeThawTip = t.includeThawTip; }
+    if (typeof t.copies === 'number' && isFinite(t.copies)) {
+      this.copies = Math.max(1, Math.min(10, Math.round(t.copies)));
+    }
+    if (typeof t.packCount === 'number' && isFinite(t.packCount)) {
+      this.packCount = Math.max(2, Math.min(MAX_SPLIT_PACKS, Math.round(t.packCount)));
+    }
+    if (typeof t.evenSplit === 'boolean') { this.evenSplit = t.evenSplit; }
+    if (t.packMode === 'whole' || t.packMode === 'split') { this.packMode = t.packMode; }
+    this.previewIdx = 0;
+    this.syncSplitWeights();
+  }
+
+  private buildCurrentTemplate(name: string): LabelTemplateSave {
+    return {
+      name: name,
+      tapeWidthMm: this.tapeWidthMm,
+      autoCut: this.autoCut,
+      doseG: this.doseG,
+      includeAge: this.includeAge,
+      includeBestBefore: this.includeBestBefore,
+      includeFreezeDate: this.includeFreezeDate,
+      includeBatch: this.includeBatch,
+      includeProfile: this.includeProfile,
+      includeThawWarn: this.includeThawWarn,
+      includeThawTip: this.includeThawTip,
+      copies: this.copies,
+      packMode: this.packMode,
+      packCount: this.packCount,
+      evenSplit: this.evenSplit
+    };
+  }
+
+  private async saveTemplatePreset(): Promise<void> {
+    const name: string = this.presetName.trim();
+    if (name === '') {
+      this.onToast('请先填写模板名称');
+      return;
+    }
+    const entry: LabelTemplateSave = this.buildCurrentTemplate(name.slice(0, 16));
+    const next: LabelTemplateSave[] = [entry];
+    for (let i: number = 0; i < this.presets.length && next.length < 10; i++) {
+      if (this.presets[i].name !== entry.name) {
+        next.push(this.presets[i]);
+      }
+    }
+    this.presets = next;
+    this.presetName = '';
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const pref: preferences.Preferences = await preferences.getPreferences(ctx, LABEL_PREF_NAME);
+      await pref.put(LABEL_PRESETS_KEY, JSON.stringify(next));
+      await pref.flush();
+    } catch (_e) {
+      // ignore
+    }
+    this.onToast(`已保存标签模板「${entry.name}」`);
+  }
+
+  private async deleteTemplatePreset(name: string): Promise<void> {
+    const next: LabelTemplateSave[] = [];
+    for (let i: number = 0; i < this.presets.length; i++) {
+      if (this.presets[i].name !== name) {
+        next.push(this.presets[i]);
+      }
+    }
+    this.presets = next;
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const pref: preferences.Preferences = await preferences.getPreferences(ctx, LABEL_PREF_NAME);
+      await pref.put(LABEL_PRESETS_KEY, JSON.stringify(next));
       await pref.flush();
     } catch (_e) {
       // ignore
@@ -296,6 +408,9 @@ export struct LabelPrintSheet {
     if (this.includeThawWarn) {
       parts.push('勿复冻');
     }
+    if (this.includeThawTip) {
+      parts.push('解冻7天内饮');
+    }
     return parts.join(' · ');
   }
 
@@ -309,10 +424,19 @@ export struct LabelPrintSheet {
   private previewLine2(): string {
     if (this.packMode === 'split') {
       const n: number = this.totalLabelCount();
-      const w: number = this.parsePositive(this.splitWeights.length > 0 ? this.splitWeights[0] : '');
-      return this.buildLine2For(0, n, w);
+      const idx: number = Math.max(0, Math.min(this.previewIdx, n - 1));
+      const w: string = idx < this.splitWeights.length ? this.splitWeights[idx] : '';
+      return this.buildLine2For(idx, n, this.parsePositive(w));
     }
     return this.buildLine2For(0, 1, this.parsePositive(this.totalG));
+  }
+
+  private stepPreview(delta: number): void {
+    const n: number = this.totalLabelCount();
+    if (n <= 1) {
+      return;
+    }
+    this.previewIdx = ((this.previewIdx + delta) % n + n) % n;
   }
 
   private updateSplitWeight(idx: number, v: string): void {
@@ -478,6 +602,7 @@ export struct LabelPrintSheet {
     } else {
       this.statusHint = err;
       this.onToast(`打印失败：${err}`);
+      recordRecentError(ctx, '蓝牙打印', err);
     }
   }
 
@@ -526,8 +651,18 @@ export struct LabelPrintSheet {
           // 1. TZe 标签带实时预览
           Column({ space: 6 }) {
             Row() {
-              Text(`标签带预览（${this.tapeWidthMm}mm TZe${this.packMode === 'split' ? ` · 第1/${this.totalLabelCount()}张` : ''}）`)
+              Text(`标签带预览（${this.tapeWidthMm}mm TZe${this.packMode === 'split' ? ` · 第${Math.min(this.previewIdx, this.totalLabelCount() - 1) + 1}/${this.totalLabelCount()}张` : ''}）`)
                 .fontSize(11.5).fontColor(this.t().muted)
+              if (this.packMode === 'split' && this.totalLabelCount() > 1) {
+                Text('‹').fontSize(15).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(12)
+                  .onClick(() => this.stepPreview(-1))
+                Text('›').fontSize(15).fontColor(this.t().ink)
+                  .width(24).height(24).textAlign(TextAlign.Center)
+                  .backgroundColor(this.t().field).borderRadius(12)
+                  .onClick(() => this.stepPreview(1))
+              }
               Blank()
               Text(this.autoCut ? '黑字白底 · 自动裁切' : '黑字白底 · 手动裁切（省带）')
                 .fontSize(10.5).fontColor(this.t().faint)
@@ -573,6 +708,43 @@ export struct LabelPrintSheet {
               .backgroundColor(this.t().field).borderRadius(10)
               .padding({ left: 10, right: 10 })
               .onChange((v: string) => { this.line1 = v; })
+
+            if (this.presets.length > 0) {
+              Text('已保存标签模板').fontSize(11.5).fontColor(this.t().muted)
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.presets, (tpl: LabelTemplateSave) => {
+                  Row({ space: 4 }) {
+                    Text(tpl.name || '模板')
+                      .fontSize(12).fontColor(this.t().ink)
+                      .onClick(() => {
+                        this.applyTemplate(tpl);
+                        this.onToast(`已套用模板「${tpl.name || ''}」`);
+                      })
+                    Text('×')
+                      .fontSize(12).fontColor(this.t().muted)
+                      .padding({ left: 2, right: 2 })
+                      .onClick(() => this.deleteTemplatePreset(tpl.name || ''))
+                  }
+                  .height(36).padding({ left: 12, right: 8 })
+                  .backgroundColor(this.t().field).borderRadius(18)
+                  .margin({ right: 6, bottom: 6 })
+                }, (tpl: LabelTemplateSave) => `preset-${tpl.name || ''}`)
+              }.width('100%')
+            }
+            Row({ space: 6 }) {
+              TextInput({ text: this.presetName, placeholder: '模板名，如 整包500g / 18g单份 / 分两包' })
+                .height(36).fontSize(12.5).fontColor(this.t().ink)
+                .placeholderColor(this.t().faint)
+                .backgroundColor(this.t().field).borderRadius(10)
+                .padding({ left: 10, right: 10 })
+                .layoutWeight(1)
+                .onChange((v: string) => { this.presetName = v; })
+              Text('存为模板')
+                .fontSize(12).fontColor(this.t().brand)
+                .height(36).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
+                .backgroundColor(this.t().soft).borderRadius(18)
+                .onClick(() => { this.saveTemplatePreset(); })
+            }.width('100%')
 
             Text('包装方式').fontSize(11.5).fontColor(this.t().muted)
             Row({ space: 6 }) {
@@ -655,7 +827,7 @@ export struct LabelPrintSheet {
                     .fontSize(11.5).fontColor(this.t().muted).layoutWeight(1)
                   Text('套用')
                     .fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
-                    .height(32).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
+                    .height(36).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
                     .backgroundColor(this.t().soft).borderRadius(16)
                     .onClick(() => {
                       this.packCount = this.suggestedPackCount();
@@ -704,7 +876,7 @@ export struct LabelPrintSheet {
                 Text(g === '' ? '不估' : g)
                   .fontSize(11.5)
                   .fontColor(this.doseG === g ? this.t().onBrand : this.t().ink)
-                  .height(32).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
+                  .height(36).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
                   .backgroundColor(this.doseG === g ? this.t().brand : this.t().field)
                   .borderRadius(16)
                   .onClick(() => { this.doseG = g; })
@@ -718,6 +890,7 @@ export struct LabelPrintSheet {
               this.optionChip('批次', this.includeBatch, () => { this.includeBatch = !this.includeBatch; })
               this.optionChip('推荐方案', this.includeProfile, () => { this.includeProfile = !this.includeProfile; })
               this.optionChip('勿复冻', this.includeThawWarn, () => { this.includeThawWarn = !this.includeThawWarn; })
+              this.optionChip('解冻7天内饮', this.includeThawTip, () => { this.includeThawTip = !this.includeThawTip; })
             }.width('100%')
 
             Row({ space: 6 }) {
@@ -727,7 +900,7 @@ export struct LabelPrintSheet {
                 Text(`${w}mm`)
                   .fontSize(11.5)
                   .fontColor(this.tapeWidthMm === w ? this.t().onBrand : this.t().ink)
-                  .height(32).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
+                  .height(36).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
                   .backgroundColor(this.tapeWidthMm === w ? this.t().brand : this.t().field)
                   .borderRadius(16)
                   .onClick(() => { this.tapeWidthMm = w; })
@@ -827,8 +1000,9 @@ export struct LabelPrintSheet {
 
       Row({ space: 8 }) {
         Button(this.printing ? '打印中…' : `蓝牙打印 (${this.totalLabelCount()} 张)`)
+          .type(ButtonType.Normal)
           .height(44).fontSize(14).fontWeight(FontWeight.Medium)
-          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(22)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(12)
           .layoutWeight(1)
           .enabled(!this.printing && this.selMac !== '')
           .onClick(() => this.handlePrint())

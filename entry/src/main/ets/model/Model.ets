@@ -1,11 +1,11 @@
 /**
- * 「萃志」原生版数据模型。
+ * 「豆迹」原生版数据模型。
  * 字段名与网页版保持一致（dose 等一律是字符串），
  * 这样 NAS 上的 coffee.json 与旧版导出的 JSON 可以互相读懂。
  */
 export const SCHEMA: string = 'coffee-log/1.3';
 export const AUTHOR: string = 'disx';
-export const APPNAME: string = '萃志';
+export const APPNAME: string = '豆迹';
 export const MODE_VER: number = 4;
 
 export interface Seg {

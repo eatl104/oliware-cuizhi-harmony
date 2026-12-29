@@ -16,19 +16,20 @@ import {
 
 @Extend(Text)
 function tinyText(muted: string) {
-  .fontSize(11.5)
+  .fontSize(12)
   .fontColor(muted)
   .lineHeight(16)
 }
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
+  .type(ButtonType.Normal)
   .height(36)
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(18)
-  .border({ width: 1, color: line })
+  .border({ width: 1, color: line, radius: 10 })
+  .borderRadius(10)
 }
 
 @Component
@@ -40,6 +41,8 @@ export struct MachineLiveCard {
   @Prop profileAliases: Record<string, string> = {};
   @Prop @Watch('onDesiredProfileChanged') desiredProfileName: string = '';
   @Prop @Watch('onDesiredProfileChanged') desiredProfileRev: number = 0;
+  @StorageProp('oliwareProfileReloadRev') @Watch('onExternalProfileReload') externalReloadRev: number = 0;
+  @StorageProp('foldRev') @Watch('onFoldRevChanged') foldRev: number = 0;
 
   onDoseMeasured: (doseText: string) => void = () => {};
   onProfileCaptured: (profile: ScreenProfile, avgTemp: number, peakBar: number, yieldG: number, profileName: string, brewTarget: number) => void = () => {};
@@ -113,6 +116,11 @@ export struct MachineLiveCard {
   private recScaleSeen: boolean = false;
   private recProfileName: string = '';
   private recBrewTarget: number = 0;
+  private recBrewEndMs: number = 0;
+  private dripSettling: boolean = false;
+  private dripSettleEndMs: number = 0;
+  private dripLastGainMs: number = 0;
+  private dripFallbackTimer: number = -1;
   private manualRec: boolean = false;
   private prevState: number = 0;
   private wasReady: boolean = false;
@@ -167,6 +175,10 @@ export struct MachineLiveCard {
   }
 
   aboutToDisappear(): void {
+    if (this.dripFallbackTimer !== -1) {
+      clearTimeout(this.dripFallbackTimer);
+      this.dripFallbackTimer = -1;
+    }
     if (this.profileReloadTimer !== -1) {
       clearTimeout(this.profileReloadTimer);
       this.profileReloadTimer = -1;
@@ -200,6 +212,13 @@ export struct MachineLiveCard {
       return;
     }
     this.tryApplyDesiredProfile(want);
+  }
+
+  private onExternalProfileReload(): void {
+    if (this.externalReloadRev > 0 && this.connected) {
+      this.forceNextSyncExplicit = true;
+      this.loadMachineProfiles();
+    }
   }
 
   private findProfileByName(targetName: string): OliwareProfileItem | null {
@@ -507,6 +526,14 @@ export struct MachineLiveCard {
   }
 
   private startRecording(manual: boolean): void {
+    if (this.dripFallbackTimer !== -1) {
+      clearTimeout(this.dripFallbackTimer);
+      this.dripFallbackTimer = -1;
+    }
+    this.dripSettling = false;
+    this.dripSettleEndMs = 0;
+    this.dripLastGainMs = 0;
+    this.recBrewEndMs = 0;
     this.doseArmed = false;
     this.doseStableAt = 0;
     this.heldYield = -1;
@@ -530,6 +557,11 @@ export struct MachineLiveCard {
     if (!this.recording) {
       return;
     }
+    if (this.dripFallbackTimer !== -1) {
+      clearTimeout(this.dripFallbackTimer);
+      this.dripFallbackTimer = -1;
+    }
+    this.dripSettling = false;
     this.recording = false;
     this.manualRec = false;
     this.lastUiFlushMs = 0;
@@ -537,7 +569,8 @@ export struct MachineLiveCard {
     if (list.length < 3) {
       return;
     }
-    const lastMs: number = list[list.length - 1].ms;
+    // 萃取时长冻结在停泵瞬间，避免把停泵后 2-3s 滴漏结算窗口计入萃取时长
+    const lastMs: number = this.recBrewEndMs > 0 ? this.recBrewEndMs : list[list.length - 1].ms;
     const durationSec: number = Math.max(1, Math.round(lastMs / 1000));
     if (durationSec < 2) {
       return;
@@ -569,6 +602,13 @@ export struct MachineLiveCard {
     const avgTemp: number = tempCnt > 0 ? Math.round(tempSum / tempCnt) : 0;
     const yieldG: number = Math.max(this.recPeakWeight, wMax) >= 0.5
       ? Math.round(Math.max(this.recPeakWeight, wMax) * 10) / 10 : 0;
+    // 将停泵余液结算后的最终克重同步到曲线末点，确保曲线终值与表单/蓝牙秤一致
+    if (yieldG > 0 && list.length > 0) {
+      const tail: ScreenSample = list[list.length - 1];
+      if (tail.weight === undefined || yieldG > tail.weight) {
+        tail.weight = yieldG;
+      }
+    }
     // 萃取结束后保留最终液重显示，直至下次萃取开始或手动去皮
     if (yieldG > 0) {
       this.heldYield = yieldG;
@@ -674,16 +714,68 @@ export struct MachineLiveCard {
       const nowBrew: boolean = this.isBrewState(f.state);
       const wasBrew: boolean = this.isBrewState(this.prevState);
       if (nowBrew && !wasBrew) {
+        // 若上一杯仍在余液结算窗口内，先立刻结算上一杯再开新杯
+        if (this.recording && this.dripSettling) {
+          this.finishRecording();
+        }
         this.hapticTap(30);
         this.startRecording(false);
-      } else if (!nowBrew && wasBrew && this.recording) {
+      } else if (!nowBrew && wasBrew && this.recording && !this.dripSettling) {
+        // 冻结萃取时长为停泵瞬间；若连了蓝牙秤，开启 1.5s 稳定 / 最长 3.5s 的停泵余液结算窗口
+        this.recBrewEndMs = this.recSamples.length > 0
+          ? this.recSamples[this.recSamples.length - 1].ms
+          : Math.max(0, Date.now() - this.recStartWallMs);
+        if (f.scaleConnected) {
+          const nowMs: number = Date.now();
+          this.dripSettling = true;
+          this.dripSettleEndMs = nowMs + 3500;
+          this.dripLastGainMs = nowMs;
+          if (this.recPeakWeight > 0) {
+            this.heldYield = this.recPeakWeight;
+          }
+          if (this.dripFallbackTimer !== -1) {
+            clearTimeout(this.dripFallbackTimer);
+          }
+          this.dripFallbackTimer = setTimeout(() => {
+            this.dripFallbackTimer = -1;
+            if (this.recording && this.dripSettling) {
+              this.finishRecording();
+            }
+          }, 3800);
+        } else {
+          this.finishRecording();
+        }
+      }
+    }
+
+    // 停泵余液结算窗口：持续吸收滴入杯中的余液（不增加萃取时长），稳定 1.5s / 满 3.5s / 拿杯即结算
+    if (this.recording && this.dripSettling) {
+      const nowMs: number = Date.now();
+      let cupLifted: boolean = false;
+      if (f.scaleConnected) {
+        const netW: number = Math.round(Math.max(0, f.weight - this.recStartW) * 10) / 10;
+        if (this.recPeakWeight >= 3.0 && netW < this.recPeakWeight - 2.0) {
+          cupLifted = true;
+        } else if (netW >= this.recPeakWeight + 0.1) {
+          this.recPeakWeight = netW;
+          this.dripLastGainMs = nowMs;
+          this.heldYield = netW;
+        }
+      }
+      if (f.lastShotWeight !== undefined && f.lastShotWeight > this.recPeakWeight) {
+        this.recPeakWeight = Math.round(f.lastShotWeight * 10) / 10;
+        this.dripLastGainMs = nowMs;
+        this.heldYield = this.recPeakWeight;
+      }
+      if (cupLifted || (nowMs - this.dripLastGainMs >= 1500) || nowMs >= this.dripSettleEndMs) {
         this.finishRecording();
       }
     }
-    if (f.state === 3 && this.prevState !== 3) {
-      if (f.lastShotWeight !== undefined && f.lastShotWeight > 0) {
-        this.heldYield = f.lastShotWeight;
-      } else if (this.heldYield < 0 && f.scaleConnected) {
+
+    if (f.state === 3 && !this.recording) {
+      if (f.lastShotWeight !== undefined && f.lastShotWeight > this.heldYield) {
+        this.heldYield = Math.round(f.lastShotWeight * 10) / 10;
+      } else if (this.prevState !== 3 && this.heldYield < 0 && f.scaleConnected) {
         this.heldYield = Math.max(0, Math.round(f.weight * 10) / 10);
       }
     }
@@ -747,7 +839,7 @@ export struct MachineLiveCard {
       targetFlow: f.targetMode === 1 && f.targetVal > 0 ? Math.round(f.targetVal * 100) / 100 : undefined
     };
 
-    if (this.recording) {
+    if (this.recording && !this.dripSettling) {
       if (netWeight !== undefined && netWeight > this.recPeakWeight) {
         this.recPeakWeight = netWeight;
       }
@@ -755,7 +847,7 @@ export struct MachineLiveCard {
       if (this.recSamples.length > 600) {
         this.recSamples.shift();
       }
-    } else {
+    } else if (!this.recording) {
       if (this.previewStartMs === 0) {
         this.previewStartMs = Date.now();
         sample.ms = 0;
@@ -1046,76 +1138,71 @@ export struct MachineLiveCard {
       return;
     }
     const ctx: CanvasRenderingContext2D = this.dialCanvasCtx;
-    const size: number = 240;
-    const cx: number = size / 2;
-    const cy: number = size / 2;
-    ctx.clearRect(0, 0, size, size);
+    const w: number = 210;
+    const h: number = 184;
+    const cx: number = 105;
+    const cy: number = 109;
+    ctx.clearRect(0, 0, w, h);
 
-    // 双层外框细线（匹配 APP_THEME 浅色卡片）
-    ctx.strokeStyle = 'rgba(31, 28, 24, 0.14)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 118, 0, Math.PI * 2);
-    ctx.stroke();
+    // 严格 1:1 复刻原型 precisionDialSVG：240° 扫角（150° → 390°）
+    const startAng: number = Math.PI * (150 / 180);
+    const sweepAng: number = Math.PI * (240 / 180);
+    const endAng: number = startAng + sweepAng;
 
-    ctx.strokeStyle = 'rgba(31, 28, 24, 0.08)';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 113, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // 4 象限实时进度（严格对齐 Web cuizhi-web.html）：
-    // Q4 (91..118 左上): 压力 0..12 bar (深墨)
-    // Q1 (1..28  右上): 液重 0..60 g   (深墨)
-    // Q2 (31..58 右下): 泵流速 0..6 ml/s (金)
-    // Q3 (61..88 左下): 萃取估算温度 75..100 °C (金)
-    const curW: number = this.doseArmed
-      ? Math.max(0, this.weight - this.doseTareG)
-      : (this.heldYield >= 0 && !this.recording ? this.heldYield : (this.scaleConnected ? this.weight : 0));
-    const gEst: number = this.connected && this.groupTemp > 0 ? this.estimatedBrewTemp() : 0;
-    const pN: number = Math.round(Math.max(0, Math.min(1, (this.connected ? this.pressure : 0) / 12)) * 28);
-    const wN: number = Math.round(Math.max(0, Math.min(1, (this.connected ? curW : 0) / 60)) * 28);
-    const fN: number = Math.round(Math.max(0, Math.min(1, (this.connected ? this.flow : 0) / 6)) * 28);
-    const gN: number = Math.round(Math.max(0, Math.min(1, (gEst - 75) / 25)) * 28);
-
-    const cOff: string = '#D5CEC3';
-    const cGold: string = '#B37D2B';
-    const cIv: string = '#231F1A';
-    const rOut: number = 108;
+    // 1. 外环：压力弧轨（r=78, lineWidth=11, 0–12 bar，渐变 #C89B4F → #9A6D25）
+    const rOuter: number = 78;
     ctx.lineCap = 'round';
-    for (let i: number = 0; i < 120; i++) {
-      const mod: number = i % 30;
-      if (mod === 0 || mod === 29) {
-        continue;
-      }
-      const deg: number = i * 3;
-      const rad: number = (deg - 90) * Math.PI / 180;
-      let on: boolean = false;
-      let gold: boolean = false;
-      if (i >= 91 && i <= 118) {
-        on = (i - 91) < pN;
-      } else if (i >= 1 && i <= 28) {
-        on = (i - 1) < wN;
-      } else if (i >= 31 && i <= 58) {
-        on = (i - 31) < fN;
-        gold = true;
-      } else if (i >= 61 && i <= 88) {
-        on = (i - 61) < gN;
-        gold = true;
-      }
-      const rIn: number = on ? 97 : 99;
-      ctx.strokeStyle = on ? (gold ? cGold : cIv) : cOff;
-      ctx.lineWidth = on ? 2.6 : 1.2;
+    ctx.lineWidth = 11;
+    ctx.strokeStyle = '#EAE4D8';
+    ctx.beginPath();
+    ctx.arc(cx, cy, rOuter, startAng, endAng, false);
+    ctx.stroke();
+
+    const pRatio: number = Math.max(0, Math.min(1, (this.connected ? this.pressure : 0) / 12));
+    if (pRatio > 0.005) {
+      const pGrad: CanvasGradient = ctx.createLinearGradient(cx - rOuter, cy + rOuter, cx + rOuter, cy - rOuter);
+      pGrad.addColorStop(0, '#C89B4F');
+      pGrad.addColorStop(1, '#9A6D25');
+      ctx.strokeStyle = pGrad;
       ctx.beginPath();
-      ctx.moveTo(cx + rIn * Math.cos(rad), cy + rIn * Math.sin(rad));
-      ctx.lineTo(cx + rOut * Math.cos(rad), cy + rOut * Math.sin(rad));
+      ctx.arc(cx, cy, rOuter, startAng, startAng + sweepAng * pRatio, false);
       ctx.stroke();
     }
+
+    // 2. 内环：流速弧轨（r=61, lineWidth=7, 0–6 ml/s，饱和蓝 #2684AB）
+    const rInner: number = 61;
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = '#EAF2F6';
+    ctx.beginPath();
+    ctx.arc(cx, cy, rInner, startAng, endAng, false);
+    ctx.stroke();
+
+    const fRatio: number = Math.max(0, Math.min(1, (this.connected ? this.flow : 0) / 6));
+    if (fRatio > 0.005) {
+      ctx.strokeStyle = '#2684AB';
+      ctx.beginPath();
+      ctx.arc(cx, cy, rInner, startAng, startAng + sweepAng * fRatio, false);
+      ctx.stroke();
+    }
+
+    // 3. 刻度标注：0 / 6 bar / 12（严格对齐原型坐标）
+    ctx.fillStyle = '#9C958B';
+    ctx.font = '9vp sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('6 bar', cx, 18);
+    ctx.fillText('0', 27, 160);
+    ctx.fillText('12', 183, 160);
+  }
+
+  private onFoldRevChanged(): void {
+    this.redrawLiveCanvas();
   }
 
   private redrawLiveCanvas(): void {
     if (this.canvasReady) {
       const cw: number = this.liveCanvasW > 40 ? this.liveCanvasW : this.chartWidth;
-      const ch: number = this.isWide ? 168 : 124;
+      const ch: number = this.isWide ? 152 : 124;
       this.drawLiveOn(this.canvasCtx, cw, ch, this.isWide);
     }
     if (this.isWide && this.dialCanvasReady) {
@@ -1130,28 +1217,28 @@ export struct MachineLiveCard {
   legendToggleRow(showFullscreenBtn: boolean) {
     Row({ space: 8 }) {
       Text('━ 压力')
-        .fontSize(10.5).fontColor('#B6873C')
+        .fontSize(11).fontColor('#B6873C')
         .opacity(this.showPressure ? 1 : 0.32)
         .onClick(() => { this.showPressure = !this.showPressure; this.redrawLiveCanvas(); })
       Text('━ 流量')
-        .fontSize(10.5).fontColor('#2684AB')
+        .fontSize(11).fontColor('#2684AB')
         .opacity(this.showFlow ? 1 : 0.32)
         .onClick(() => { this.showFlow = !this.showFlow; this.redrawLiveCanvas(); })
       Text('━ 温度')
-        .fontSize(10.5).fontColor('#D4882A')
+        .fontSize(11).fontColor('#D4882A')
         .opacity(this.showTemp ? 1 : 0.32)
         .onClick(() => { this.showTemp = !this.showTemp; this.redrawLiveCanvas(); })
       Text('┅ 目标')
-        .fontSize(10.5).fontColor(this.t().muted)
+        .fontSize(11).fontColor(this.t().muted)
         .opacity(this.showTarget ? 1 : 0.32)
         .onClick(() => { this.showTarget = !this.showTarget; this.redrawLiveCanvas(); })
       Blank()
       if (this.recording) {
-        Text('● 录制中').fontSize(10.5).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
+        Text('● 录制中').fontSize(11).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
       }
-      if (showFullscreenBtn) {
+      if (showFullscreenBtn && this.isWide) {
         Text('⛶ 全屏')
-          .fontSize(10.5).fontColor(this.t().brand)
+          .fontSize(11).fontColor(this.t().brand)
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
           .backgroundColor(this.t().soft)
           .border({ width: 1, color: this.t().line })
@@ -1173,7 +1260,7 @@ export struct MachineLiveCard {
           Text('实时萃取曲线').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
           if (this.profileName !== '') {
             Text(dispProfileName(this.profileName, this.profileAliases))
-              .fontSize(11.5).fontColor(this.t().brand)
+              .fontSize(12).fontColor(this.t().brand)
               .padding({ left: 8, right: 8, top: 2, bottom: 2 })
               .backgroundColor(this.t().soft)
               .borderRadius(10)
@@ -1196,27 +1283,27 @@ export struct MachineLiveCard {
 
       Row({ space: 6 }) {
         Column() {
-          Text('压力 bar').fontSize(10.5).fontColor(this.t().brand)
+          Text('压力 bar').fontSize(11).fontColor(this.t().brand)
           Text(this.connected ? this.pressure.toFixed(1) : '--')
             .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         }.layoutWeight(1).padding(8).backgroundColor(this.t().card).borderRadius(8)
         Column() {
-          Text('流速 ml/s').fontSize(10.5).fontColor(this.t().coffee)
+          Text('流速 ml/s').fontSize(11).fontColor(this.t().coffee)
           Text(this.connected ? this.flow.toFixed(1) : '--')
             .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         }.layoutWeight(1).padding(8).backgroundColor(this.t().card).borderRadius(8)
         Column() {
-          Text(this.displayYieldLabel()).fontSize(10.5).fontColor(this.t().ok)
+          Text(this.displayYieldLabel()).fontSize(11).fontColor(this.t().ok)
           Text(this.displayYieldValue())
             .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         }.layoutWeight(1).padding(8).backgroundColor(this.t().card).borderRadius(8)
         Column() {
-          Text('冲煮头 °C').fontSize(10.5).fontColor('#D99B26')
+          Text('冲煮头 °C').fontSize(11).fontColor('#D99B26')
           Text(this.connected && this.groupTemp > 0 ? `${this.groupTemp}` : '--')
             .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         }.layoutWeight(1).padding(8).backgroundColor(this.t().card).borderRadius(8)
         Column() {
-          Text(this.paddle >= 5 ? '拨杆 %' : '计时 s').fontSize(10.5).fontColor(this.t().muted)
+          Text(this.paddle >= 5 ? '拨杆 %' : '计时 s').fontSize(11).fontColor(this.t().muted)
           Text(this.paddle >= 5 ? `${this.paddle}%` : `${(this.elapsedMs / 1000).toFixed(1)}`)
             .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         }.layoutWeight(1).padding(8).backgroundColor(this.t().card).borderRadius(8)
@@ -1404,83 +1491,42 @@ export struct MachineLiveCard {
 
   @Builder
   precisionDialWidget() {
-    Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.Top }) {
       Canvas(this.dialCanvasCtx)
-        .width(240).height(240)
+        .width(210).height(184)
         .onReady(() => {
           this.dialCanvasReady = true;
           this.drawDial();
         })
 
-      // 中心计时器
+      // 中心主读数 + 底部胶囊（严格 1:1 复刻原型字号与配色）
       Column({ space: 1 }) {
-        Text(this.stateLabel())
-          .fontSize(10.5).fontWeight(FontWeight.Medium)
-          .fontColor(this.active ? this.t().brand : (this.connected ? this.t().ok : this.t().muted))
+        Text('压力 PRESSURE')
+          .fontSize(9.5).fontWeight(FontWeight.Medium).fontColor('#9C7029').letterSpacing(0.4)
           .maxLines(1)
-        Row({ space: 2 }) {
-          Text((this.elapsedMs / 1000).toFixed(1))
-            .fontSize(25).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Text('s').fontSize(11).fontColor(this.t().muted).margin({ top: 7 })
-        }
-      }
-      .alignItems(HorizontalAlign.Center)
+        Text(this.connected ? this.pressure.toFixed(1) : '--')
+          .fontSize(34).fontWeight(FontWeight.Bold).fontColor('#1F1C18')
+          .lineHeight(37)
+        Text(this.active
+          ? `bar · ${(this.elapsedMs / 1000).toFixed(1)}s`
+          : (this.connected
+            ? (this.brewTarget > 0 ? `bar · 设 ${this.brewTarget}°C` : 'bar · 待机')
+            : 'bar · 未连接'))
+          .fontSize(10.5).fontColor('#6E685F').maxLines(1)
 
-      // 左上：压力（镜像对称居中于 x=82, y=50，完全避开内刻度环 rIn=99）
-      Column({ space: 2 }) {
-        Text('压力').fontSize(9.5).fontColor(this.t().muted)
-        Row({ space: 2 }) {
-          Text(this.connected ? this.pressure.toFixed(1) : '--')
-            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Text('bar').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
-        }
+        Text(`${this.connected ? this.flow.toFixed(1) : '--'} ml/s · ${this.displayYieldValue()} g`)
+          .fontSize(10).fontWeight(FontWeight.Bold).fontColor('#2684AB')
+          .height(24).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
+          .backgroundColor('#F3EFE7')
+          .border({ width: 1, color: '#E6E0D5' })
+          .borderRadius(12)
+          .margin({ top: 10 })
+          .maxLines(1)
       }
-      .width(72)
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 46, y: 50 })
-
-      // 右上：液重 / 称豆（镜像对称居中于 x=158, y=50）
-      Column({ space: 2 }) {
-        Text(this.doseArmed ? '称豆' : '液重').fontSize(9.5).fontColor(this.t().muted)
-        Row({ space: 2 }) {
-          Text(this.displayYieldValue())
-            .fontSize(15.5).fontWeight(FontWeight.Bold)
-            .fontColor(this.heldYield >= 0 && !this.recording ? this.t().coffee : this.t().ink)
-          Text('g').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
-        }
-      }
-      .width(72)
-      .alignItems(HorizontalAlign.Center)
-      .position({ x: 122, y: 50 })
-
-      // 左下：萃取估算温度（对齐 Web Q3）
-      Column({ space: 2 }) {
-        Text(this.brewTarget > 0 ? `萃取 · 设定 ${this.brewTarget}°C` : '萃取估算')
-          .fontSize(9).fontColor(this.t().muted).maxLines(1)
-        Row({ space: 2 }) {
-          Text(this.connected && this.groupTemp > 0 ? `${this.estimatedBrewTemp()}` : '--')
-            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-          Text('°C').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
-        }
-      }
-      .width(84)
-      .alignItems(HorizontalAlign.Center)
-      .position({ x: 38, y: 150 })
-
-      // 右下：泵流速（对齐 Web Q2）
-      Column({ space: 2 }) {
-        Text('泵流速').fontSize(9.5).fontColor(this.t().muted)
-        Row({ space: 2 }) {
-          Text(this.connected ? this.flow.toFixed(1) : '--')
-            .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().coffee)
-          Text('ml/s').fontSize(9).fontColor(this.t().faint).margin({ top: 3 })
-        }
-      }
-      .width(74)
-      .alignItems(HorizontalAlign.Center)
-      .position({ x: 122, y: 150 })
+      .margin({ top: 76 })
     }
-    .width(240).height(240)
+    .width(210).height(184)
   }
 
   build() {
@@ -1498,10 +1544,10 @@ export struct MachineLiveCard {
         Row() {
           Row({ space: 6 }) {
             Row().width(8).height(8).borderRadius(4).backgroundColor(this.t().faint)
-            Text('咖啡机实时仪表盘').fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+            Text('咖啡机实时仪表盘').fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
           }
           Blank()
-          Text('未配置 IP').fontSize(11.5).fontColor(this.t().muted)
+          Text('未配置 IP').fontSize(12).fontColor(this.t().muted)
         }.width('100%')
         Text('在「设置 → 咖啡机实时直连」填写咖啡机局域网 IP 后，可自动实时绘制并记录温度、压力与流量曲线。')
           .tinyText(this.t().muted).margin({ top: 6 })
@@ -1510,35 +1556,26 @@ export struct MachineLiveCard {
           .width('100%').margin({ top: 8 })
           .onClick(() => this.onOpenSettings())
       } else if (this.isWide) {
-        // 展开态双栏仪表盘（参考 Oliware 原型：左环形精密表盘 + 右当前方案与实时曲线）
-        Row({ space: 18 }) {
+        // 展开态双栏仪表盘：左 46% 环形仪表盘 + 右 54% 方案与实时曲线，竖向中缝严格对齐下方双栏卡片
+        Row({ space: 22 }) {
           Column({ space: 8 }) {
             this.precisionDialWidget()
-            Row({ space: 6 }) {
-              Text(`冲煮头 ${this.connected && this.groupTemp > 0 ? `${this.groupTemp}°C` : '--'}`)
-                .fontSize(10.5).fontColor(this.t().muted)
-              Text(`锅炉 ${this.connected && this.boilerTemp > 0 ? `${this.boilerTemp}°C` : '--'}`)
-                .fontSize(10.5).fontColor(this.t().muted)
-              Text(`蒸汽 ${this.connected && this.steamTemp > 0 ? `${this.steamTemp}°C` : '--'}`)
-                .fontSize(10.5).fontColor(this.t().muted)
-              if (this.showPaddle()) {
-                Text(`拨杆 ${this.paddle}%`).fontSize(10.5).fontColor(this.t().brand)
-              }
-            }
-            .justifyContent(FlexAlign.Center)
+            Text(`冲煮头 ${this.connected && this.groupTemp > 0 ? `${this.groupTemp}°C` : '--'} · 锅炉 ${this.connected && this.boilerTemp > 0 ? `${this.boilerTemp}°C` : '--'} · 蒸汽 ${this.connected && this.steamTemp > 0 ? `${this.steamTemp}°C` : '--'}${this.showPaddle() ? ` · 拨杆 ${this.paddle}%` : ''}`)
+              .fontSize(10.5).fontColor(this.t().muted).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
             this.actionButtonsRow(true)
           }
-          .width(256)
+          .width('46%')
           .alignItems(HorizontalAlign.Center)
 
-          Column({ space: 8 }) {
+          Column({ space: 6 }) {
             Row({ space: 8 }) {
-              Column({ space: 2 }) {
-                Text('当前方案').fontSize(11).fontColor(this.t().muted)
+              Column({ space: 1 }) {
+                Text('当前方案').fontSize(10.5).fontColor(this.t().muted)
                 Text(this.profileName !== ''
                   ? dispProfileName(this.profileName, this.profileAliases)
                   : (this.connected ? '待机就绪' : '咖啡机未连接'))
-                  .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               .alignItems(HorizontalAlign.Start).layoutWeight(1)
@@ -1547,7 +1584,7 @@ export struct MachineLiveCard {
                 Row()
                   .width(7).height(7).borderRadius(3.5)
                   .backgroundColor(this.connected ? (this.active ? this.t().brand : this.t().ok) : this.t().faint)
-                Text(this.stateLabel())
+                Text(`${this.active ? '萃取中' : (this.connected ? '已连接' : '未连接')} · ${(this.elapsedMs / 1000).toFixed(1)}s`)
                   .fontSize(11)
                   .fontColor(this.active ? this.t().brand : (this.connected ? this.t().ok : this.t().muted))
               }
@@ -1559,33 +1596,41 @@ export struct MachineLiveCard {
               Row({ space: 6 }) {
                 Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
                   .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
-                    this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
-                  .height(32).fontSize(12).padding({ left: 10, right: 10 })
+                    this.steamEnabled ? this.t().ok : this.t().muted,
+                    this.steamEnabled ? this.t().okline : this.t().line)
+                  .width(78).height(30).fontSize(11.5).padding({ left: 4, right: 4 })
+                  .border({ width: 1, color: this.steamEnabled ? this.t().okline : this.t().line, radius: 9 })
+                  .borderRadius(9)
                   .enabled(this.machineState === 0 && !this.steamBusy)
                   .onClick(() => this.handleToggleSteam())
                 if (this.profiles.length > 0) {
                   Button('在线调参')
                     .softBtn(this.t().soft, this.t().brand, this.t().line)
-                    .height(32).fontSize(12).padding({ left: 10, right: 10 })
+                    .height(30).fontSize(11.5).padding({ left: 11, right: 11 })
+                    .border({ width: 1, color: this.t().line, radius: 9 })
+                    .borderRadius(9)
                     .enabled(this.machineState === 0)
                     .onClick(() => this.toggleProfileEdit())
                 }
                 if (this.profiles.length > 1) {
-                  Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
-                    return { value: dispProfileName(p.name, this.profileAliases) };
-                  }))
-                    .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
-                      (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
-                    .value('切换方案')
+                  Button('切换方案 ▾')
+                    .softBtn(this.t().field, this.t().ink, this.t().line)
+                    .height(30).fontSize(11.5).padding({ left: 11, right: 11 })
+                    .border({ width: 1, color: this.t().line, radius: 9 })
+                    .borderRadius(9)
                     .enabled(this.machineState === 0 && !this.switchingProfile)
-                    .height(30).font({ size: 11.5 }).fontColor(this.t().brand)
-                    .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
+                    .bindMenu(this.profiles.map((p: OliwareProfileItem, idx: number): MenuElement => {
+                      return {
+                        value: dispProfileName(p.name, this.profileAliases),
+                        action: () => { this.handleSwitchProfile(idx); }
+                      };
+                    }))
                 }
               }
               .width('100%')
             }
 
-            this.liveCurveBlock(168)
+            this.liveCurveBlock(152)
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
@@ -1593,28 +1638,20 @@ export struct MachineLiveCard {
         .width('100%')
         .alignItems(VerticalAlign.Center)
       } else {
-        Row() {
+        Row({ space: 6 }) {
           Row({ space: 6 }) {
             Row()
               .width(8).height(8).borderRadius(4)
               .backgroundColor(this.connected ? (this.active ? this.t().brand : this.t().ok) : this.t().faint)
             Text('咖啡机实时曲线')
-              .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-            if (this.profileName !== '') {
-              Text(dispProfileName(this.profileName, this.profileAliases))
-                .fontSize(11).fontColor(this.t().brand)
-                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                .backgroundColor(this.t().soft)
-                .border({ width: 1, color: this.t().line })
-                .borderRadius(10)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
+              .fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+              .maxLines(1)
           }
           .layoutWeight(1)
-          Text(this.stateLabel())
+          Text(`${(this.elapsedMs / 1000).toFixed(1)}s · ${this.stateLabel()}`)
             .fontSize(11.5)
             .fontColor(this.active ? this.t().brand : (this.connected ? this.t().ok : this.t().muted))
+            .maxLines(1)
         }
         .width('100%')
 
@@ -1652,48 +1689,56 @@ export struct MachineLiveCard {
         .borderRadius(14)
         .margin({ top: 10 })
 
-        Row() {
-          Text(`锅炉 ${this.connected && this.boilerTemp > 0 ? `${this.boilerTemp}°C` : '--'}`).tinyText(this.t().muted)
-          if (this.brewTarget > 0) {
-            Text(` / 设 ${this.brewTarget}°C`).tinyText(this.t().faint)
+        if (this.connected) {
+          Row() {
+            Text(`锅炉 ${this.boilerTemp > 0 ? `${this.boilerTemp}°C` : '--'}`).tinyText(this.t().muted)
+            if (this.brewTarget > 0) {
+              Text(` / 设 ${this.brewTarget}°C`).tinyText(this.t().faint)
+            }
+            Text(` · 蒸汽 ${this.steamTemp > 0 ? `${this.steamTemp}°C` : '--'}`).tinyText(this.t().muted)
+            if (this.showPaddle()) {
+              Text(` · 拨杆 ${this.paddle}%`).tinyText(this.t().brand)
+            }
           }
-          Text(` · 蒸汽 ${this.connected && this.steamTemp > 0 ? `${this.steamTemp}°C` : '--'}`).tinyText(this.t().muted)
-          if (this.showPaddle()) {
-            Text(` · 拨杆 ${this.paddle}%`).tinyText(this.t().brand)
-          }
-          Blank()
-          Text(`计时 ${(this.elapsedMs / 1000).toFixed(1)}s`).tinyText(this.t().muted)
+          .width('100%').margin({ top: 6 })
         }
-        .width('100%').margin({ top: 6 })
 
         if (this.connected) {
           Row({ space: 6 }) {
             Button(this.steamEnabled ? `蒸汽开${this.steamLevel > 0 ? `·${this.steamLevel}档` : ''}` : '蒸汽关')
               .softBtn(this.steamEnabled ? this.t().okbg : this.t().field,
-                this.steamEnabled ? this.t().ok : this.t().muted, this.t().line)
-              .height(32).fontSize(12)
+                this.steamEnabled ? this.t().ok : this.t().muted,
+                this.steamEnabled ? this.t().okline : this.t().line)
+              .width(78).height(32).fontSize(11.5).padding({ left: 4, right: 4 })
+              .border({ width: 1, color: this.steamEnabled ? this.t().okline : this.t().line, radius: 9 })
+              .borderRadius(9)
               .enabled(this.machineState === 0 && !this.steamBusy)
               .onClick(() => this.handleToggleSteam())
             if (this.profiles.length > 0) {
               Button('在线调参')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
-                .height(32).fontSize(12)
+                .height(32).fontSize(11.5).padding({ left: 10, right: 10 })
+                .border({ width: 1, color: this.t().line, radius: 9 })
+                .borderRadius(9)
                 .enabled(this.machineState === 0)
                 .onClick(() => this.toggleProfileEdit())
             }
             if (this.profiles.length > 1) {
-              Select(this.profiles.map((p: OliwareProfileItem): SelectOption => {
-                return { value: dispProfileName(p.name, this.profileAliases) };
-              }))
-                .selected(Math.max(0, this.profiles.findIndex((p: OliwareProfileItem): boolean =>
-                  (this.profileIdx >= 0 ? p.idx === this.profileIdx : p.name === this.profileName))))
-                .value(this.profileName !== ''
-                  ? dispProfileName(this.profileName, this.profileAliases)
-                  : dispProfileName(this.profiles[0].name, this.profileAliases))
-                .enabled(this.machineState === 0 && !this.switchingProfile)
-                .height(30).font({ size: 12 }).fontColor(this.t().brand)
+              Button(`${this.profileName !== ''
+                ? dispProfileName(this.profileName, this.profileAliases)
+                : dispProfileName(this.profiles[0].name, this.profileAliases)} ▾`)
+                .softBtn(this.t().field, this.t().ink, this.t().line)
+                .height(32).fontSize(11.5).padding({ left: 8, right: 8 })
+                .border({ width: 1, color: this.t().line, radius: 9 })
+                .borderRadius(9)
                 .layoutWeight(1)
-                .onSelect((selIdx: number) => { this.handleSwitchProfile(selIdx); })
+                .enabled(this.machineState === 0 && !this.switchingProfile)
+                .bindMenu(this.profiles.map((p: OliwareProfileItem, idx: number): MenuElement => {
+                  return {
+                    value: dispProfileName(p.name, this.profileAliases),
+                    action: () => { this.handleSwitchProfile(idx); }
+                  };
+                }))
             }
           }
           .width('100%').margin({ top: 6 })
@@ -1718,8 +1763,8 @@ export struct MachineLiveCard {
     .border({ width: 1, color: this.t().line })
     .margin({ bottom: 10 })
     .bindSheet($$this.profileEditOpen, this.profileEditorSheetBuilder(), {
-      width: this.isWide ? 640 : '100%',
-      height: this.isWide ? '92%' : SheetSize.LARGE,
+      width: this.isWide ? 636 : '100%',
+      height: this.isWide ? '89%' : SheetSize.LARGE,
       detents: [SheetSize.LARGE, SheetSize.MEDIUM],
       dragBar: true,
       showClose: false,

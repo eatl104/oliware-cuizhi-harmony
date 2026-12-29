@@ -15,12 +15,13 @@ function tinyText(muted: string) {
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
+  .type(ButtonType.Normal)
   .height(36)
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(18)
-  .border({ width: 1, color: line })
+  .border({ width: 1, color: line, radius: 10 })
+  .borderRadius(10)
 }
 
 @Component
@@ -131,9 +132,9 @@ export struct BeanPickerSheet {
     Column() {
       TextInput({ text: this.pickerSearch, placeholder: '搜豆名 / 品牌 / 产区 / 风味' })
         .height(44).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
-        .backgroundColor(this.t().field)
+        .backgroundColor(this.t().card)
         .borderRadius(10)
-        .border({ width: 1, color: this.t().line })
+        .border({ width: 1, color: this.t().line, radius: 10 })
         .padding({ left: 12, right: 12 })
         .onChange((v: string) => {
           this.pickerSearch = v;
@@ -181,7 +182,7 @@ export struct BeanPickerSheet {
 
       Button('＋ 新建咖啡豆')
         .softBtn(this.t().soft, this.t().brand, this.t().line)
-        .width('100%').height(44).fontSize(13.5).borderRadius(22)
+        .width('100%').height(44).fontSize(13.5).borderRadius(12)
         .margin({ top: 12 })
         .onClick(() => this.onNewBean())
     }

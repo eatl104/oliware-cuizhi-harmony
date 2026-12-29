@@ -8,6 +8,7 @@
  * - 写入当前方案 / 另存为新方案（最多 25 个）/ 删除方案 / 导出与粘贴导入 oliware-profile/1 JSON
  */
 import { pasteboard } from '@kit.BasicServicesKit';
+import { vibrator } from '@kit.SensorServiceKit';
 import {
   buildProfilesBin, editOliwareProfile, encodeUtf8Max, exportOliwareProfileJson,
   extractProfileDraft, fetchOliwareProfilesBin, OliwareProfileDraft, OliwareProfileDraftStep,
@@ -25,6 +26,19 @@ interface CurveSegRange {
 const PRESSURE_PRESETS: number[] = [2, 4, 6, 8, 9];
 const FLOW_PRESETS: number[] = [1.5, 2.0, 2.5, 3.0, 4.0];
 
+interface EditorSnapshot {
+  nameText: string;
+  mode: number;
+  tc: number;
+  tw: number;
+  pre: number;
+  soakLvl: number;
+  preFlow: number;
+  maxP: number;
+  steps: OliwareProfileDraftStep[];
+  selStepIdx: number;
+}
+
 @Component
 export struct ProfileEditorSheet {
   @Prop @Watch('redrawCurve') themeName: string = 'obsidian';
@@ -32,6 +46,7 @@ export struct ProfileEditorSheet {
   @Prop machineState: number = 0;
   @Prop profile: OliwareProfileItem | null = null;
   @Prop fallbackTemp: number = 93;
+  @Prop prefillJson: string = '';
 
   onClose: () => void = () => {};
   onSaved: (selectIdx: number, toastMsg: string) => void = () => {};
@@ -56,6 +71,8 @@ export struct ProfileEditorSheet {
   @State @Watch('redrawCurve') chartW: number = 320;
   @State sheetW: number = 360;
   @State curveDragging: boolean = false;
+  @State undoDepth: number = 0;
+  @State redoDepth: number = 0;
 
   private archive: ProfilesBinArchive | null = null;
   private hydratePromise: Promise<void> | null = null;
@@ -70,6 +87,10 @@ export struct ProfileEditorSheet {
   private dragMode: string = '';
   private dragTotT: number = 30;
   private dragS0: number = 0;
+  private undoStack: EditorSnapshot[] = [];
+  private redoStack: EditorSnapshot[] = [];
+  private originalSnap: EditorSnapshot | null = null;
+  private lastDragHapticAt: number = 0;
 
   private t(): Theme {
     return themeOf(this.themeName);
@@ -78,6 +99,11 @@ export struct ProfileEditorSheet {
   aboutToAppear(): void {
     this.closed = false;
     this.initFromProp();
+    if (this.prefillJson.trim() !== '') {
+      this.importText = this.prefillJson.trim();
+      this.importOpen = true;
+      this.handleImportJson();
+    }
     this.hydratePromise = this.hydrateFromMachineBin();
   }
 
@@ -87,6 +113,120 @@ export struct ProfileEditorSheet {
       clearTimeout(this.confirmDelTimer);
       this.confirmDelTimer = -1;
     }
+  }
+
+  private hapticLight(): void {
+    try {
+      vibrator.startVibration({ type: 'time', duration: 8 }, { id: 0, usage: 'touch' });
+    } catch (_e) {
+      // ignore devices without vibrator
+    }
+  }
+
+  private cloneSteps(src: OliwareProfileDraftStep[]): OliwareProfileDraftStep[] {
+    const out: OliwareProfileDraftStep[] = [];
+    for (let i: number = 0; i < src.length; i++) {
+      const st: OliwareProfileDraftStep = src[i];
+      out.push({ target: st.target, durSec: st.durSec, rampSec: st.rampSec, cond: st.cond, exitVal: st.exitVal });
+    }
+    return out;
+  }
+
+  private captureSnapshot(): EditorSnapshot {
+    return {
+      nameText: this.nameText,
+      mode: this.mode,
+      tc: this.tc,
+      tw: this.tw,
+      pre: this.pre,
+      soakLvl: this.soakLvl,
+      preFlow: this.preFlow,
+      maxP: this.maxP,
+      steps: this.cloneSteps(this.steps),
+      selStepIdx: this.selStepIdx
+    };
+  }
+
+  private applySnapshot(s: EditorSnapshot): void {
+    this.nameText = s.nameText;
+    this.mode = s.mode;
+    this.tc = s.tc;
+    this.tw = s.tw;
+    this.pre = s.pre;
+    this.soakLvl = s.soakLvl;
+    this.preFlow = s.preFlow;
+    this.maxP = s.maxP;
+    this.steps = this.cloneSteps(s.steps);
+    this.selStepIdx = Math.max(0, Math.min(s.selStepIdx, this.steps.length - 1));
+  }
+
+  private pushUndo(): void {
+    this.undoStack.push(this.captureSnapshot());
+    if (this.undoStack.length > 30) {
+      this.undoStack.shift();
+    }
+    this.redoStack = [];
+    this.undoDepth = this.undoStack.length;
+    this.redoDepth = 0;
+  }
+
+  private handleUndo(): void {
+    if (this.undoStack.length === 0) {
+      return;
+    }
+    const cur: EditorSnapshot = this.captureSnapshot();
+    const prev: EditorSnapshot | undefined = this.undoStack.pop();
+    if (prev === undefined) {
+      return;
+    }
+    this.redoStack.push(cur);
+    this.redoDepth = this.redoStack.length;
+    this.undoDepth = this.undoStack.length;
+    this.applySnapshot(prev);
+  }
+
+  private handleRedo(): void {
+    if (this.redoStack.length === 0) {
+      return;
+    }
+    const cur: EditorSnapshot = this.captureSnapshot();
+    const next: EditorSnapshot | undefined = this.redoStack.pop();
+    if (next === undefined) {
+      return;
+    }
+    this.undoStack.push(cur);
+    this.undoDepth = this.undoStack.length;
+    this.redoDepth = this.redoStack.length;
+    this.applySnapshot(next);
+  }
+
+  private draftDiffText(): string {
+    const orig: EditorSnapshot | null = this.originalSnap;
+    if (orig === null) {
+      return '';
+    }
+    const cur: EditorSnapshot = this.captureSnapshot();
+    const diffs: string[] = [];
+    if (orig.nameText !== cur.nameText) { diffs.push(`名称：${orig.nameText} → ${cur.nameText}`); }
+    if (orig.mode !== cur.mode) { diffs.push(`模式：${orig.mode === 1 ? '流量' : '压力'} → ${cur.mode === 1 ? '流量' : '压力'}`); }
+    if (orig.tc !== cur.tc) { diffs.push(`水温：${orig.tc}°C → ${cur.tc}°C`); }
+    if (orig.tw !== cur.tw) { diffs.push(`液重：${orig.tw}g → ${cur.tw}g`); }
+    if (orig.pre !== cur.pre) { diffs.push(`预浸：${orig.pre}s → ${cur.pre}s`); }
+    if (orig.soakLvl !== cur.soakLvl) { diffs.push(`预浸强度：${orig.soakLvl} → ${cur.soakLvl}`); }
+    if (orig.preFlow !== cur.preFlow) { diffs.push(`预浸流速：${orig.preFlow} → ${cur.preFlow}`); }
+    if (orig.maxP !== cur.maxP) { diffs.push(`限压：${orig.maxP}bar → ${cur.maxP}bar`); }
+    if (orig.steps.length !== cur.steps.length) {
+      diffs.push(`阶段数：${orig.steps.length} → ${cur.steps.length}`);
+    } else {
+      for (let i: number = 0; i < cur.steps.length; i++) {
+        const a: OliwareProfileDraftStep = orig.steps[i];
+        const b: OliwareProfileDraftStep = cur.steps[i];
+        if (a.target !== b.target || a.durSec !== b.durSec || a.rampSec !== b.rampSec || a.cond !== b.cond || a.exitVal !== b.exitVal) {
+          diffs.push(`第${i + 1}段：${a.target}/${a.durSec}s/${a.rampSec}s/${a.cond} → ${b.target}/${b.durSec}s/${b.rampSec}s/${b.cond}`);
+        }
+      }
+    }
+    return diffs.join('；');
   }
 
   private initFromProp(): void {
@@ -102,6 +242,11 @@ export struct ProfileEditorSheet {
       this.maxP = 9;
       this.steps = [{ target: 9.0, durSec: 25, rampSec: 3, cond: 0, exitVal: 0 }];
       this.selStepIdx = 0;
+      this.undoStack = [];
+      this.redoStack = [];
+      this.undoDepth = 0;
+      this.redoDepth = 0;
+      this.originalSnap = this.captureSnapshot();
       return;
     }
     this.nameText = p.name || `方案 #${p.idx + 1}`;
@@ -139,6 +284,11 @@ export struct ProfileEditorSheet {
     }
     this.steps = mapped;
     this.selStepIdx = 0;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.undoDepth = 0;
+    this.redoDepth = 0;
+    this.originalSnap = this.captureSnapshot();
   }
 
   private async hydrateFromMachineBin(): Promise<void> {
@@ -164,6 +314,7 @@ export struct ProfileEditorSheet {
       const full: OliwareProfileDraft | null = extractProfileDraft(arc, this.profile.idx);
       if (full !== null) {
         this.applyDraft(full);
+        this.originalSnap = this.captureSnapshot();
       }
     }
   }
@@ -224,6 +375,7 @@ export struct ProfileEditorSheet {
     if (this.mode === nextMode) {
       return;
     }
+    this.pushUndo();
     this.mode = nextMode;
     const updated: OliwareProfileDraftStep[] = this.steps.map((s: OliwareProfileDraftStep): OliwareProfileDraftStep => {
       let nextT: number = s.target;
@@ -262,6 +414,9 @@ export struct ProfileEditorSheet {
     if (this.selStepIdx < 0 || this.selStepIdx >= this.steps.length) {
       return;
     }
+    if (this.dragMode === '') {
+      this.pushUndo();
+    }
     const maxT: number = this.mode === 1 ? 9.4 : 12.0;
     const clampedDur: number = Math.max(1, Math.min(240, Math.round(durSec)));
     const clampedRamp: number = Math.max(0, Math.min(clampedDur, Math.min(60, Math.round(rampSec))));
@@ -287,6 +442,7 @@ export struct ProfileEditorSheet {
       this.onToast('最多支持 5 个阶段');
       return;
     }
+    this.pushUndo();
     const last: OliwareProfileDraftStep = this.steps[this.steps.length - 1];
     const next: OliwareProfileDraftStep[] = [];
     for (let i: number = 0; i < this.steps.length; i++) {
@@ -308,6 +464,7 @@ export struct ProfileEditorSheet {
       this.onToast('至少保留 1 个阶段');
       return;
     }
+    this.pushUndo();
     const next: OliwareProfileDraftStep[] = [];
     for (let i: number = 0; i < this.steps.length; i++) {
       if (i !== this.selStepIdx) {
@@ -328,7 +485,7 @@ export struct ProfileEditorSheet {
     return Math.max(5, sum);
   }
 
-  private async handleSaveCurrent(): Promise<void> {
+  private async handleSaveCurrent(confirmed: boolean = false): Promise<void> {
     if (this.busy) {
       return;
     }
@@ -343,6 +500,22 @@ export struct ProfileEditorSheet {
       }
       if (this.closed) {
         return;
+      }
+      if (!confirmed) {
+        const diff: string = this.draftDiffText();
+        if (diff !== '') {
+          this.getUIContext().showAlertDialog({
+            title: '写入前确认',
+            message: `相对原方案修改：\n${diff}`,
+            autoCancel: true,
+            primaryButton: { value: '取消', action: () => {} },
+            secondaryButton: {
+              value: '继续写入',
+              action: () => { this.handleSaveCurrent(true); }
+            }
+          });
+          return;
+        }
       }
       const draft: OliwareProfileDraft = this.collectDraft();
       const curIdx: number = this.profile !== null ? this.profile.idx : -1;
@@ -363,6 +536,7 @@ export struct ProfileEditorSheet {
         if (err === '') {
           this.archive = { metas: nextMetas, curves: nextCurves };
           const twPart: string = draft.tw > 0 ? ` · ${draft.tw}g` : '';
+          this.originalSnap = this.captureSnapshot();
           this.onSaved(curIdx, `已写入机内方案「${draft.name}」：${draft.tc}°C${twPart} · ${draft.steps.length}段`);
           return;
         }
@@ -399,6 +573,7 @@ export struct ProfileEditorSheet {
         steps: stepStrs.join(';')
       });
       if (ok) {
+        this.originalSnap = this.captureSnapshot();
         this.onSaved(curIdx, `已写入机内方案：${draft.tc}°C · ${draft.steps.length}段`);
       } else {
         this.onToast('写入失败，请确认咖啡机待机且连机正常');
@@ -547,6 +722,7 @@ export struct ProfileEditorSheet {
       this.onToast('JSON 解析失败，请确认是有效的 oliware-profile/1 方案');
       return;
     }
+    this.pushUndo();
     this.applyDraft(parsed);
     this.importOpen = false;
     this.importText = '';
@@ -653,15 +829,21 @@ export struct ProfileEditorSheet {
     }
     const ctx: CanvasRenderingContext2D = this.curveCtx;
     const W: number = Math.max(240, this.chartW);
-    const H: number = 172;
+    const H: number = 136;
     const px0: number = 28;
     const px1: number = W - 46;
-    const py0: number = 32;
-    const py1: number = 152;
+    const py0: number = 28;
+    const py1: number = 116;
     const pw: number = Math.max(80, px1 - px0);
     const ph: number = py1 - py0;
     const isFlow: boolean = this.mode === 1;
-    const maxY: number = isFlow ? 10.0 : 12.0;
+    let peakFlow: number = Math.max(0, this.preFlow);
+    for (let i: number = 0; i < this.steps.length; i++) {
+      if (this.steps[i].target > peakFlow) {
+        peakFlow = this.steps[i].target;
+      }
+    }
+    const maxY: number = isFlow ? (peakFlow <= 5.5 ? 6.0 : 10.0) : 12.0;
     const col: string = isFlow ? '#38BDF8' : this.t().brand;
     const colDark: string = '#15120E';
     const cPre: string = '#52C48A';
@@ -708,7 +890,9 @@ export struct ProfileEditorSheet {
     // 2. 网格与坐标轴刻度
     ctx.font = '10vp sans-serif';
     ctx.lineWidth = 1;
-    const yTicks: number[] = isFlow ? [0, 2.5, 5, 7.5, 10] : [0, 3, 6, 9, 12];
+    const yTicks: number[] = isFlow
+      ? (maxY <= 6.0 ? [0, 1.5, 3, 4.5, 6] : [0, 2.5, 5, 7.5, 10])
+      : [0, 3, 6, 9, 12];
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     for (let i: number = 0; i < yTicks.length; i++) {
@@ -938,14 +1122,15 @@ export struct ProfileEditorSheet {
     const W: number = Math.max(240, this.chartW);
     const px0: number = 28;
     const px1: number = W - 46;
-    const py0: number = 32;
-    const py1: number = 152;
+    const py0: number = 28;
+    const py1: number = 116;
     const x: number = pt.x;
     const y: number = pt.y;
 
     if (e.type === TouchType.Down) {
       // 1. 右侧垂直压力/流速滑标区（与顶部条严格互斥：x >= W - 44）
       if (x >= W - 44 && y >= py0 - 10 && y <= py1 + 10) {
+        this.pushUndo();
         this.dragMode = 'val';
         this.dragTotT = this.curveTotT;
         this.curveDragging = true;
@@ -954,6 +1139,7 @@ export struct ProfileEditorSheet {
       }
       // 2. 顶部水平时长滑标区（右界严格止于 px1，避免与右上角压力胶囊重叠）
       if (y <= 32 && x >= px0 - 10 && x <= px1) {
+        this.pushUndo();
         this.dragMode = 'time';
         this.dragTotT = this.curveTotT;
         this.dragS0 = this.selStepIdx >= 0 && this.selStepIdx < this.curveSegRanges.length
@@ -968,6 +1154,7 @@ export struct ProfileEditorSheet {
         const midX: number = px0 + (((seg.s0 + seg.s1) / 2) / this.curveTotT) * (px1 - px0);
         const dotY: number = py1 - (seg.sy / this.curveMaxY) * (py1 - py0);
         if (Math.abs(x - midX) <= 20 && Math.abs(y - dotY) <= 20) {
+          this.pushUndo();
           this.dragMode = 'val';
           this.dragTotT = this.curveTotT;
           this.curveDragging = true;
@@ -997,6 +1184,10 @@ export struct ProfileEditorSheet {
         const frac: number = Math.max(0, Math.min(1, (x - px0) / (px1 - px0)));
         const newD: number = Math.max(1, Math.min(240, Math.round(frac * this.dragTotT - this.dragS0)));
         if (newD !== s.durSec) {
+          if (Date.now() - this.lastDragHapticAt > 70) {
+            this.lastDragHapticAt = Date.now();
+            this.hapticLight();
+          }
           this.updateCurStep(s.target, newD, s.rampSec, s.cond, s.exitVal);
         }
       } else if (this.dragMode === 'val') {
@@ -1006,6 +1197,10 @@ export struct ProfileEditorSheet {
         const rawT: number = Math.round((frac * this.curveMaxY) / stepT) * stepT;
         const newT: number = Math.max(0, Math.min(maxT, Math.round(rawT * 10) / 10));
         if (newT !== s.target) {
+          if (Date.now() - this.lastDragHapticAt > 70) {
+            this.lastDragHapticAt = Date.now();
+            this.hapticLight();
+          }
           this.updateCurStep(newT, s.durSec, s.rampSec, s.cond, s.exitVal);
         }
       }
@@ -1033,7 +1228,7 @@ export struct ProfileEditorSheet {
       // 交互式触控画布（支持顶部拖时长、右侧拖压力/流速、点选切换段）
       Canvas(this.curveCtx)
         .width('100%')
-        .height(172)
+        .height(136)
         .backgroundColor(this.t().field)
         .borderRadius(10)
         .onReady(() => {
@@ -1049,34 +1244,35 @@ export struct ProfileEditorSheet {
         .onTouch((e: TouchEvent) => this.handleCurveTouch(e))
 
       if (this.selStepIdx >= 0 && this.selStepIdx < this.steps.length) {
-        // 步骤翻页 + 居中实时读数 + 增删（对标 Web）
+        // 步骤翻页 + 单行实时读数 + 增删（紧凑不占高度）
         Row({ space: 6 }) {
           Text('‹')
-            .fontSize(18).fontWeight(FontWeight.Bold)
+            .fontSize(16).fontWeight(FontWeight.Bold)
             .fontColor(this.selStepIdx > 0 ? this.t().ink : this.t().faint)
-            .width(30).height(30).textAlign(TextAlign.Center)
-            .backgroundColor(this.t().field).borderRadius(15)
+            .width(28).height(28).textAlign(TextAlign.Center)
+            .backgroundColor(this.t().field).borderRadius(8)
             .onClick(() => {
               if (this.selStepIdx > 0) {
                 this.selStepIdx = this.selStepIdx - 1;
               }
             })
-          Column({ space: 1 }) {
-            Text(`步骤 ${this.selStepIdx + 1} / ${this.steps.length}`)
-              .fontSize(11).fontColor(this.t().muted)
+          Row({ space: 6 }) {
+            Text(`步骤 ${this.selStepIdx + 1}/${this.steps.length}`)
+              .fontSize(12).fontColor(this.t().muted)
             Text(
-              `${this.steps[this.selStepIdx].target.toFixed(1)} ${this.mode === 1 ? 'ml/s' : 'bar'} · ${this.steps[this.selStepIdx].durSec} s` +
-              (this.steps[this.selStepIdx].rampSec > 0 ? ` · 缓升 ${this.steps[this.selStepIdx].rampSec}s` : '')
+              `${this.steps[this.selStepIdx].target.toFixed(1)} ${this.mode === 1 ? 'ml/s' : 'bar'} · ${this.steps[this.selStepIdx].durSec}s` +
+              (this.steps[this.selStepIdx].rampSec > 0 ? ` · 缓升${this.steps[this.selStepIdx].rampSec}s` : '')
             )
-              .fontSize(14).fontWeight(FontWeight.Bold)
+              .fontSize(13).fontWeight(FontWeight.Bold)
               .fontColor(this.mode === 1 ? '#38BDF8' : this.t().brand)
+              .maxLines(1)
           }
-          .layoutWeight(1).alignItems(HorizontalAlign.Center)
+          .layoutWeight(1).justifyContent(FlexAlign.Center)
           Text('›')
-            .fontSize(18).fontWeight(FontWeight.Bold)
+            .fontSize(16).fontWeight(FontWeight.Bold)
             .fontColor(this.selStepIdx < this.steps.length - 1 ? this.t().ink : this.t().faint)
-            .width(30).height(30).textAlign(TextAlign.Center)
-            .backgroundColor(this.t().field).borderRadius(15)
+            .width(28).height(28).textAlign(TextAlign.Center)
+            .backgroundColor(this.t().field).borderRadius(8)
             .onClick(() => {
               if (this.selStepIdx < this.steps.length - 1) {
                 this.selStepIdx = this.selStepIdx + 1;
@@ -1086,30 +1282,30 @@ export struct ProfileEditorSheet {
             .fontSize(12).fontWeight(FontWeight.Bold)
             .fontColor(this.steps.length > 1 ? this.t().warn : this.t().faint)
             .width(28).height(28).textAlign(TextAlign.Center)
-            .backgroundColor(this.t().field).borderRadius(14)
+            .backgroundColor(this.t().field).borderRadius(8)
             .onClick(() => this.removeCurStep())
           Text('＋')
             .fontSize(14).fontWeight(FontWeight.Bold)
             .fontColor(this.steps.length < 5 ? this.t().brand : this.t().faint)
             .width(28).height(28).textAlign(TextAlign.Center)
-            .backgroundColor(this.t().field).borderRadius(14)
+            .backgroundColor(this.t().field).borderRadius(8)
             .onClick(() => this.addStep())
         }.width('100%')
 
         // 快捷压力 / 流速预设芯片（一键调压）
-        Row({ space: 6 }) {
+        Row({ space: 5 }) {
           ForEach(this.mode === 1 ? FLOW_PRESETS : PRESSURE_PRESETS, (pv: number) => {
             Text(this.mode === 1 ? `${pv.toFixed(1)} ml/s` : `${pv} bar`)
-              .fontSize(11.5)
+              .fontSize(11)
               .fontWeight(Math.abs(this.steps[this.selStepIdx].target - pv) < 0.05 ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(Math.abs(this.steps[this.selStepIdx].target - pv) < 0.05 ? this.t().onBrand : this.t().ink)
-              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .backgroundColor(
                 Math.abs(this.steps[this.selStepIdx].target - pv) < 0.05
                   ? (this.mode === 1 ? '#38BDF8' : this.t().brand)
                   : this.t().field
               )
-              .borderRadius(12)
+              .borderRadius(7)
               .onClick(() => {
                 const s: OliwareProfileDraftStep = this.steps[this.selStepIdx];
                 this.updateCurStep(pv, s.durSec, s.rampSec, s.cond, s.exitVal);
@@ -1309,20 +1505,30 @@ export struct ProfileEditorSheet {
             .fontSize(11).fontColor(this.t().faint)
         }.alignItems(HorizontalAlign.Start)
         Blank()
+        Text('↶')
+          .fontSize(15).fontColor(this.undoDepth > 0 ? this.t().ink : this.t().faint)
+          .width(28).height(28).textAlign(TextAlign.Center)
+          .backgroundColor(this.t().field).borderRadius(8)
+          .onClick(() => this.handleUndo())
+        Text('↷')
+          .fontSize(15).fontColor(this.redoDepth > 0 ? this.t().ink : this.t().faint)
+          .width(28).height(28).textAlign(TextAlign.Center)
+          .backgroundColor(this.t().field).borderRadius(8)
+          .onClick(() => this.handleRedo())
         Text('导入')
           .fontSize(12).fontColor(this.t().ink)
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .backgroundColor(this.t().field).borderRadius(12)
+          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+          .backgroundColor(this.t().field).borderRadius(8)
           .onClick(() => { this.importOpen = !this.importOpen; })
         Text('导出')
           .fontSize(12).fontColor(this.t().ink)
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .backgroundColor(this.t().field).borderRadius(12)
+          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+          .backgroundColor(this.t().field).borderRadius(8)
           .onClick(() => this.handleExportJson())
         Text('✕')
-          .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().muted)
+          .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().muted)
           .width(28).height(28).textAlign(TextAlign.Center)
-          .backgroundColor(this.t().field).borderRadius(14)
+          .backgroundColor(this.t().field).borderRadius(8)
           .onClick(() => this.onClose())
       }
       .width('100%')
@@ -1342,13 +1548,15 @@ export struct ProfileEditorSheet {
                 .onChange((v: string) => { this.importText = v; })
               Row({ space: 8 }) {
                 Button('解析并载入编辑器')
-                  .height(32).fontSize(12).fontColor(this.t().onBrand)
-                  .backgroundColor(this.t().brand).borderRadius(16)
+                  .type(ButtonType.Normal)
+                  .height(36).fontSize(12).fontColor(this.t().onBrand)
+                  .backgroundColor(this.t().brand).borderRadius(10)
                   .layoutWeight(1)
                   .onClick(() => this.handleImportJson())
                 Button('取消')
-                  .height(32).fontSize(12).fontColor(this.t().muted)
-                  .backgroundColor(this.t().field).borderRadius(16)
+                  .type(ButtonType.Normal)
+                  .height(36).fontSize(12).fontColor(this.t().muted)
+                  .backgroundColor(this.t().field).borderRadius(10)
                   .onClick(() => { this.importOpen = false; })
               }.width('100%')
             }
@@ -1563,31 +1771,39 @@ export struct ProfileEditorSheet {
       .scrollBar(BarState.Off)
       .enableScrollInteraction(!this.curveDragging)
 
-      // 底部操作栏（单行紧凑）
+      // 底部操作栏（单行紧凑；若无当前绑定方案如 AI 建议导入，仅展示「另存为新方案」）
       Row({ space: 8 }) {
-        if (this.binReady) {
+        if (this.binReady && this.profile !== null) {
           Text(this.confirmDelete ? '确认删除' : '删除')
             .height(36)
             .padding({ left: 12, right: 12 })
-            .fontSize(12.5)
+            .fontSize(13)
             .fontColor(this.t().warn)
             .backgroundColor(this.t().field)
-            .borderRadius(18)
+            .border({ width: 1, color: this.t().line, radius: 10 })
+            .borderRadius(10)
             .textAlign(TextAlign.Center)
             .onClick(() => this.handleDeleteCurrent())
         }
-        Button('另存为新方案')
-          .height(36).fontSize(12.5).fontColor(this.t().ink)
-          .backgroundColor(this.t().field).border({ width: 1, color: this.t().line }).borderRadius(18)
+        Button(this.busy && this.profile === null ? '写入中…' : '另存为新方案')
+          .type(ButtonType.Normal)
+          .height(36).fontSize(this.profile === null ? 13 : 12.5)
+          .fontWeight(this.profile === null ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.profile === null ? this.t().onBrand : this.t().ink)
+          .backgroundColor(this.profile === null ? this.t().brand : this.t().field)
+          .border({ width: this.profile === null ? 0 : 1, color: this.t().line }).borderRadius(10)
           .layoutWeight(1)
           .enabled(!this.busy && this.machineState === 0 && this.binReady)
           .onClick(() => this.handleSaveAsNew())
-        Button(this.busy ? '写入中…' : '写入当前方案')
-          .height(36).fontSize(13).fontWeight(FontWeight.Medium)
-          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(18)
-          .layoutWeight(1.3)
-          .enabled(!this.busy && this.machineState === 0)
-          .onClick(() => this.handleSaveCurrent())
+        if (this.profile !== null) {
+          Button(this.busy ? '写入中…' : '写入当前方案')
+            .type(ButtonType.Normal)
+            .height(36).fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
+            .layoutWeight(1.3)
+            .enabled(!this.busy && this.machineState === 0)
+            .onClick(() => this.handleSaveCurrent())
+        }
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 8, bottom: 12 })

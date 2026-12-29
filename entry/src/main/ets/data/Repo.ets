@@ -26,6 +26,24 @@ export interface SyncOutcome {
   doc: AppDoc | null;
 }
 
+export interface ServerVersionOutcome {
+  ok: boolean;
+  version: string;
+  message: string;
+}
+
+export interface MediaStorageStats {
+  files: number;
+  totalBytes: number;
+  orphanFiles: number;
+  orphanBytes: number;
+}
+
+export interface MediaCleanupResult {
+  removedFiles: number;
+  freedBytes: number;
+}
+
 interface RemoteGetResult {
   ok: boolean;
   message: string;
@@ -198,6 +216,119 @@ export class Repo {
       }
     });
     return doc;
+  }
+
+  private referencedMediaNames(doc: AppDoc): Set<string> {
+    const names: Set<string> = new Set<string>();
+    const marker: string = `/${MEDIA_DIR_NAME}/`;
+    const collect = (ref: string): void => {
+      if (!ref || ref.startsWith('data:image/')) {
+        return;
+      }
+      const idx: number = ref.lastIndexOf(marker);
+      if (idx >= 0) {
+        const name: string = ref.substring(idx + marker.length);
+        if (name !== '') {
+          names.add(name);
+        }
+      }
+    };
+    doc.beans.forEach((b: Bean) => collect(b.img || ''));
+    doc.shots.forEach((s: Shot) => collect(s.photo || ''));
+    return names;
+  }
+
+  private mediaFileSize(fullPath: string): number {
+    let f: fs.File | null = null;
+    try {
+      f = fs.openSync(fullPath, fs.OpenMode.READ_ONLY);
+      const st = fs.statSync(f.fd);
+      return st.size;
+    } catch (_e) {
+      return 0;
+    } finally {
+      if (f !== null) {
+        try {
+          fs.closeSync(f);
+        } catch (_e) {
+          // ignore
+        }
+      }
+    }
+  }
+
+  /** 统计 media 目录占用及未被当前文档引用的孤儿文件。 */
+  mediaStorageStats(doc: AppDoc): MediaStorageStats {
+    const out: MediaStorageStats = { files: 0, totalBytes: 0, orphanFiles: 0, orphanBytes: 0 };
+    if (!this.dir) {
+      return out;
+    }
+    const mdir: string = `${this.dir}/${MEDIA_DIR_NAME}`;
+    try {
+      if (!fs.accessSync(mdir)) {
+        return out;
+      }
+      const refs: Set<string> = this.referencedMediaNames(doc);
+      const names: string[] = fs.listFileSync(mdir);
+      for (let i: number = 0; i < names.length; i++) {
+        const name: string = names[i];
+        if (name.endsWith('.tmp')) {
+          continue;
+        }
+        const size: number = this.mediaFileSize(`${mdir}/${name}`);
+        out.files++;
+        out.totalBytes += size;
+        if (!refs.has(name)) {
+          out.orphanFiles++;
+          out.orphanBytes += size;
+        }
+      }
+    } catch (e) {
+      const err = e as BusinessError;
+      hilog.warn(0x0000, TAG, '统计媒体占用失败 code=%{public}d msg=%{public}s', err.code, err.message);
+    }
+    return out;
+  }
+
+  /** 删除未被当前文档引用的媒体文件（含残留 .tmp 文件）。 */
+  cleanupOrphanMedia(doc: AppDoc): MediaCleanupResult {
+    const out: MediaCleanupResult = { removedFiles: 0, freedBytes: 0 };
+    if (!this.dir) {
+      return out;
+    }
+    const mdir: string = `${this.dir}/${MEDIA_DIR_NAME}`;
+    try {
+      if (!fs.accessSync(mdir)) {
+        return out;
+      }
+      const refs: Set<string> = this.referencedMediaNames(doc);
+      const names: string[] = fs.listFileSync(mdir);
+      for (let i: number = 0; i < names.length; i++) {
+        const name: string = names[i];
+        const orphan: boolean = name.endsWith('.tmp') || !refs.has(name);
+        if (!orphan) {
+          continue;
+        }
+        const fullPath: string = `${mdir}/${name}`;
+        const size: number = this.mediaFileSize(fullPath);
+        try {
+          fs.unlinkSync(fullPath);
+          out.removedFiles++;
+          out.freedBytes += size;
+        } catch (_e) {
+          // ignore single failure
+        }
+      }
+      if (out.removedFiles > 0) {
+        this.mediaDataCache.clear();
+        this.mediaCacheKeys = [];
+        this.mediaCacheChars = 0;
+      }
+    } catch (e) {
+      const err = e as BusinessError;
+      hilog.warn(0x0000, TAG, '清理媒体失败 code=%{public}d msg=%{public}s', err.code, err.message);
+    }
+    return out;
   }
 
   /** 同步到 NAS 或导出备份前，将本地沙箱媒体 URI 还原为标准 data URI，保持与 Web / NAS 100% 兼容。 */
@@ -507,6 +638,98 @@ export class Repo {
     return { ok: false, message: '写回 NAS 失败，已保存在本机', doc: null };
   }
 
+  /** 读取服务端 /api/version（由同步地址推导站点根路径），用于「测试连接」显示版本。 */
+  async fetchServerVersion(url: string, authToken: string = ''): Promise<ServerVersionOutcome> {
+    const target: string = (url || DEFAULT_SYNC_URL).trim();
+    if (!target) {
+      return { ok: false, version: '', message: '还没填 NAS 地址' };
+    }
+    let base: string = target;
+    const apiIdx: number = base.indexOf('/api/');
+    if (apiIdx >= 0) {
+      base = base.substring(0, apiIdx);
+    }
+    const req = http.createHttp();
+    try {
+      const headers: Record<string, string> = {};
+      const auth: string = buildAuthHeader(authToken);
+      if (auth !== '') {
+        headers['Authorization'] = auth;
+      }
+      const res: http.HttpResponse = await req.request(`${base}/api/version`, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 3000,
+        readTimeout: 3000,
+        header: headers
+      });
+      if (res.responseCode !== 200) {
+        return { ok: false, version: '', message: `HTTP ${res.responseCode}` };
+      }
+      try {
+        const obj: Record<string, Object> = JSON.parse(String(res.result)) as Record<string, Object>;
+        const v: Object | undefined = obj['version'];
+        if (typeof v === 'string' && v !== '') {
+          return { ok: true, version: v, message: 'ok' };
+        }
+        return { ok: false, version: '', message: '响应缺版本字段（旧版服务端）' };
+      } catch (_e) {
+        return { ok: false, version: '', message: '返回不是 JSON（旧版服务端）' };
+      }
+    } catch (e) {
+      const err = e as BusinessError;
+      return { ok: false, version: '', message: `请求失败（${err.code}）` };
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /** 仅拉取远端文档快照（用于同步冲突预检，不写盘、不修改 ETag 缓存）。 */
+  async fetchRemoteSnapshot(url: string, authToken: string = ''): Promise<SyncOutcome> {
+    const target: string = (url || DEFAULT_SYNC_URL).trim();
+    if (!target) {
+      return { ok: false, message: '还没填 NAS 地址', doc: null };
+    }
+    const got: RemoteGetResult = await this.getRemote(target, authToken, '');
+    if (!got.ok) {
+      return { ok: false, message: got.message, doc: null };
+    }
+    if (got.doc === null) {
+      return { ok: true, message: 'empty', doc: null };
+    }
+    try {
+      const remoteLocal: AppDoc = this.externalizeDocMedia(this.normalizeRemote(got.doc));
+      return { ok: true, message: 'ok', doc: remoteLocal };
+    } catch (e) {
+      hilog.error(0x0000, TAG, '读取远端快照失败 %{public}s', JSON.stringify(e));
+      return { ok: false, message: '远端数据格式不对', doc: null };
+    }
+  }
+
+  /** 用户选择「保留本机」时强制覆盖 NAS（不带 If-Match），成功后清空 ETag 缓存。 */
+  async pushOverwrite(local: AppDoc, url: string, authToken: string = ''): Promise<SyncOutcome> {
+    const target: string = (url || DEFAULT_SYNC_URL).trim();
+    if (!target) {
+      return { ok: false, message: '还没填 NAS 地址', doc: null };
+    }
+    this.flushPendingSave();
+    const base: AppDoc = this.prepare(local);
+    base.updatedAt = Date.now();
+    base.exportedAt = new Date().toISOString();
+    const transferDoc: AppDoc = this.hydrateDocForTransfer(base);
+    const putRes: RemotePutResult = await this.putRemote(target, transferDoc, '', authToken);
+    if (putRes.ok) {
+      this.lastRemoteEtag = '';
+      this.externalizeDocMedia(base);
+      return { ok: true, message: '已用本机数据覆盖服务器', doc: base };
+    }
+    return {
+      ok: false,
+      message: putRes.conflict ? '服务器拒绝覆盖，请稍后再试' : '写回服务器失败，已保存在本机',
+      doc: null
+    };
+  }
+
   /** 导出完整自包含 JSON 备份到用户指定文件（含内联图片，跨设备/网页版通用）。 */
   async exportBackup(ctx: common.UIAbilityContext, doc: AppDoc): Promise<string> {
     try {
@@ -604,7 +827,7 @@ export class Repo {
         wrap.shots = [asShot];
         incoming = normalizeDoc(wrap);
       } else {
-        return { ok: false, message: '不是有效的「萃志」备份或单条分享 JSON', doc: null };
+        return { ok: false, message: '不是有效的「豆迹」备份或单条分享 JSON', doc: null };
       }
       incoming.profileAliases = sanitizeProfileAliases(incoming.profileAliases);
       const beforeShots: number = currentDoc.shots.length;

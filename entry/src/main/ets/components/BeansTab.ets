@@ -15,25 +15,26 @@ function cardBox(bg: string, line: string) {
   .padding(14)
   .backgroundColor(bg)
   .borderRadius(16)
-  .border({ width: 1, color: line })
+  .border({ width: 1, color: line, radius: 16 })
   .margin({ bottom: 10 })
 }
 
 @Extend(Text)
 function tinyText(muted: string) {
-  .fontSize(11.5)
+  .fontSize(12)
   .fontColor(muted)
   .lineHeight(16)
 }
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
+  .type(ButtonType.Normal)
   .height(36)
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(18)
-  .border({ width: 1, color: line })
+  .border({ width: 1, color: line, radius: 10 })
+  .borderRadius(10)
 }
 
 @Component
@@ -75,6 +76,7 @@ export struct BeansTab {
   @State beanSearch: string = '';
   @State beanLifeFilter: string = '全部';
   @State beanView: string = 'card';
+  @State cardDeck: string = 'fan';
   @State deckScrollLock: boolean = false;
   @State sparkW: number = 200;
   @State deviceOpen: boolean = false;
@@ -153,7 +155,7 @@ export struct BeansTab {
   @Builder
   cardTitle(title: string, mini: string) {
     Row() {
-      Text(title).fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+      Text(title).fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
       Blank()
       if (mini !== '') {
         Text(mini).tinyText(this.t().faint)
@@ -183,44 +185,89 @@ export struct BeansTab {
   @Builder
   beanHeader() {
     Row({ space: 8 }) {
-      Column() {
-        Text('豆仓').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-        Text(`${this.allBeans.length} 支豆 · ${this.stock.packs} 包在库`)
-          .tinyText(this.t().muted).margin({ top: 3 })
+      Text(this.isWide
+        ? `${this.allBeans.length} 支豆 · ${this.stock.packs} 包在库`
+        : `${this.allBeans.length} 支 · ${this.stock.packs} 包`)
+        .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().muted)
+        .layoutWeight(1)
+
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.calendar'))
+          .fontSize(14).fontColor([this.t().brand])
+        Text('赏味日历')
+          .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
       }
-      .layoutWeight(1).alignItems(HorizontalAlign.Start)
+      .height(34).padding({ left: 12, right: 12 })
+      .alignItems(VerticalAlign.Center)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.t().card)
+      .borderRadius(17)
+      .border({ width: 1, color: this.t().line, radius: 17 })
+      .shadow({ radius: 6, color: '#10000000', offsetY: 2 })
+      .onClick(() => { this.calOpen = true; })
 
-      Text('赏味日历')
-        .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
-        .height(44).padding({ left: 16, right: 16 })
-        .textAlign(TextAlign.Center)
-        .backgroundColor(this.t().card)
-        .borderRadius(22)
-        .border({ width: 1, color: this.t().line })
-        .shadow({ radius: 6, color: '#10000000', offsetY: 2 })
-        .onClick(() => { this.calOpen = true; })
-
-      Text('＋')
-        .fontSize(22).fontColor(this.t().ink)
-        .width(44).height(44).textAlign(TextAlign.Center)
-        .backgroundColor(this.t().card)
-        .borderRadius(22)
-        .border({ width: 1, color: this.t().line })
-        .shadow({ radius: 8, color: '#14000000', offsetY: 3 })
-        .onClick(() => this.onNewBean())
+      Row() {
+        SymbolGlyph($r('sys.symbol.plus'))
+          .fontSize(18).fontColor([this.t().ink])
+      }
+      .width(34).height(34)
+      .alignItems(VerticalAlign.Center)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.t().card)
+      .borderRadius(17)
+      .border({ width: 1, color: this.t().line, radius: 17 })
+      .shadow({ radius: 6, color: '#12000000', offsetY: 2 })
+      .onClick(() => this.onNewBean())
     }
-    .width('100%').margin({ top: 4, bottom: 14 })
+    .width('100%').margin({ top: 2, bottom: 10 })
   }
 
   @Builder
   stockOverview() {
+    if (!this.isWide) {
+      // 外屏竖持紧凑单行库存条（节省 ~110vp，让下方彩色豆卡及包装图完整展示）
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Row({ space: 4 }) {
+            Text('剩余库存').fontSize(11).fontColor(this.t().muted)
+            Text(fmtN(this.stock.grams))
+              .fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+            Text('g').fontSize(11.5).fontColor(this.t().muted).margin({ top: 3 })
+          }
+          .alignItems(VerticalAlign.Center)
+
+          Text(`${this.stock.packs} 包 · ${this.stock.cap > 0 ? `剩 ${this.stock.pct}%` : '未记克重'} · 本周 ${this.weekShotsCount} 杯`)
+            .fontSize(11).fontColor(this.t().muted)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.weekUsageG > 0) {
+          Polyline({ width: 88, height: 32 })
+            .points(this.weekSparkPoints(88, 32))
+            .stroke(this.t().brand)
+            .strokeWidth(2)
+            .strokeLineCap(LineCapStyle.Round)
+            .strokeLineJoin(LineJoinStyle.Round)
+            .fillOpacity(0)
+        }
+      }
+      .width('100%')
+      .padding({ left: 13, right: 13, top: 10, bottom: 10 })
+      .backgroundColor(this.t().chip)
+      .borderRadius(14)
+      .border({ width: 1, color: this.t().line, radius: 14 })
+      .alignItems(VerticalAlign.Center)
+      .margin({ bottom: 8 })
+    } else {
     Column() {
       Row() {
-        Text('剩余库存').fontSize(11.5).fontColor(this.t().muted)
+        Text('剩余库存').fontSize(12).fontColor(this.t().muted)
         Blank()
         if (this.originText !== '') {
           Text(this.originText)
-            .fontSize(10.5).fontColor(this.t().faint)
+            .fontSize(11).fontColor(this.t().faint)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .margin({ left: 12 })
         }
@@ -229,15 +276,15 @@ export struct BeansTab {
 
       Row() {
         Text(fmtN(this.stock.grams))
-          .fontSize(42).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          .fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         Text('g')
-          .fontSize(15).fontColor(this.t().muted).margin({ left: 4, bottom: 7 })
+          .fontSize(13).fontColor(this.t().muted).margin({ left: 3, bottom: 4 })
       }
       .width('100%').alignItems(VerticalAlign.Bottom)
       .margin({ top: 2 })
 
       Text(`${this.stock.packs} 包在库 · ${this.stock.cap > 0 ? `剩余 ${this.stock.pct}%` : '未记整包克重'} · 共 ${this.allBeans.length} 支档案`)
-        .fontSize(11.5).fontColor(this.t().muted).margin({ top: 1 })
+        .fontSize(12).fontColor(this.t().muted).margin({ top: 1 })
 
       Text('近 7 天用豆').fontSize(10).fontColor(this.t().faint).margin({ top: 12 })
       if (this.weekUsageG <= 0) {
@@ -274,12 +321,13 @@ export struct BeansTab {
       }
       .width('100%').margin({ top: 6 })
     }
-    .width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .backgroundColor(this.t().chip)
-    .borderRadius(22)
-    .border({ width: 1, color: this.t().line })
+    .borderRadius(18)
+    .border({ width: 1, color: this.t().line, radius: 18 })
     .alignItems(HorizontalAlign.Start)
-    .margin({ bottom: 12 })
+    .margin({ bottom: 10 })
+    }
   }
 
   @Builder
@@ -297,9 +345,9 @@ export struct BeansTab {
       } else {
         ForEach(this.weekRows, (it: BeanUsageRow) => {
           Row() {
-            Text(it.name).fontSize(12.5).fontColor(this.t().ink).layoutWeight(1)
+            Text(it.name).fontSize(13).fontColor(this.t().ink).layoutWeight(1)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(`${it.n} 次 · ${fmtN(it.g)} g`).fontSize(11.5).fontColor(this.t().muted)
+            Text(`${it.n} 次 · ${fmtN(it.g)} g`).fontSize(12).fontColor(this.t().muted)
               .margin({ left: 10 })
           }
           .width('100%').padding({ top: 8, bottom: 8 })
@@ -308,67 +356,110 @@ export struct BeansTab {
       }
     }
     .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 6 })
-    .backgroundColor(this.t().card).borderRadius(18)
-    .border({ width: 1, color: this.t().line })
+    .backgroundColor(this.t().card).borderRadius(16)
+    .border({ width: 1, color: this.t().line, radius: 16 })
     .alignItems(HorizontalAlign.Start)
-    .margin({ bottom: 12 })
+    .margin({ bottom: 10 })
   }
 
   @Builder
   beanToolbar() {
     Row({ space: 8 }) {
       TextInput({ text: this.beanSearch, placeholder: '搜豆名 / 烘焙商 / 产地' })
-        .height(36).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .placeholderFont({ size: 12.5 })
+        .height(34).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().card)
-        .borderRadius(18)
-        .border({ width: 1, color: this.t().line })
-        .padding({ left: 14, right: 14 })
+        .borderRadius(17)
+        .border({ width: 1, color: this.t().line, radius: 17 })
+        .padding({ left: 12, right: 12 })
         .layoutWeight(1)
         .onChange((v: string) => {
           this.beanSearch = v;
         })
       Row({ space: 2 }) {
-        Text('☰')
-          .fontSize(16)
-          .fontColor(this.beanView === 'list' ? this.t().screen : this.t().muted)
-          .backgroundColor(this.beanView === 'list' ? this.t().ink : '#00000000')
-          .borderRadius(16).width(32).height(32).textAlign(TextAlign.Center)
-          .onClick(() => {
-            this.beanView = 'list';
-          })
-        Text('▤')
-          .fontSize(16)
-          .fontColor(this.beanView === 'card' ? this.t().screen : this.t().muted)
-          .backgroundColor(this.beanView === 'card' ? this.t().ink : '#00000000')
-          .borderRadius(16).width(32).height(32).textAlign(TextAlign.Center)
-          .onClick(() => {
-            this.beanView = 'card';
-          })
+        Row() {
+          SymbolGlyph($r('sys.symbol.list_bullet'))
+            .fontSize(15)
+            .fontColor([this.beanView === 'list' ? this.t().screen : this.t().muted])
+        }
+        .backgroundColor(this.beanView === 'list' ? this.t().ink : '#00000000')
+        .borderRadius(15).width(30).height(30)
+        .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.beanView = 'list';
+        })
+        Row() {
+          SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+            .fontSize(15)
+            .fontColor([this.beanView === 'card' ? this.t().screen : this.t().muted])
+        }
+        .backgroundColor(this.beanView === 'card' ? this.t().ink : '#00000000')
+        .borderRadius(15).width(30).height(30)
+        .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.beanView = 'card';
+        })
       }
-      .padding(2).height(36)
+      .padding(2).height(34)
       .backgroundColor(this.t().card)
-      .borderRadius(18)
-      .border({ width: 1, color: this.t().line })
+      .borderRadius(17)
+      .border({ width: 1, color: this.t().line, radius: 17 })
     }
     .width('100%').margin({ bottom: 8 })
 
-    Scroll() {
-      Row({ space: 6 }) {
-        ForEach(BEAN_LIFE_FILTERS, (f: string) => {
-          Text(f)
-            .fontSize(12)
-            .fontColor(this.beanLifeFilter === f ? this.t().screen : this.t().muted)
-            .backgroundColor(this.beanLifeFilter === f ? this.t().ink : this.t().card)
-            .border({ width: 1, color: this.beanLifeFilter === f ? this.t().ink : this.t().line })
-            .borderRadius(18).height(36).padding({ left: 14, right: 14 }).textAlign(TextAlign.Center)
-            .onClick(() => {
-              this.beanLifeFilter = f;
-            })
-        }, (f: string) => f)
+    Row({ space: 6 }) {
+      Scroll() {
+        Row({ space: 5 }) {
+          ForEach(BEAN_LIFE_FILTERS, (f: string) => {
+            Text(f)
+              .fontSize(11.5)
+              .fontWeight(this.beanLifeFilter === f ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.beanLifeFilter === f ? this.t().onBrand : this.t().muted)
+              .backgroundColor(this.beanLifeFilter === f ? this.t().brand : this.t().card)
+              .border({ width: 1, color: this.beanLifeFilter === f ? this.t().brand : this.t().line, radius: 8 })
+              .borderRadius(8).height(28).padding({ left: 9, right: 9 }).textAlign(TextAlign.Center)
+              .onClick(() => {
+                this.beanLifeFilter = f;
+              })
+          }, (f: string) => f)
+        }
+        .height(28)
+        .justifyContent(FlexAlign.Start)
       }
-      .height(36)
+      .scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start)
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+
+      if (this.beanView === 'card') {
+        Row({ space: 1 }) {
+          Text('扇形')
+            .fontSize(11)
+            .fontWeight(this.cardDeck === 'fan' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.cardDeck === 'fan' ? this.t().onBrand : this.t().muted)
+            .backgroundColor(this.cardDeck === 'fan' ? this.t().brand : '#00000000')
+            .borderRadius(7).height(24).padding({ left: 8, right: 8 }).textAlign(TextAlign.Center)
+            .onClick(() => {
+              this.cardDeck = 'fan';
+            })
+          Text('卡堆')
+            .fontSize(11)
+            .fontWeight(this.cardDeck === 'stack' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.cardDeck === 'stack' ? this.t().onBrand : this.t().muted)
+            .backgroundColor(this.cardDeck === 'stack' ? this.t().brand : '#00000000')
+            .borderRadius(7).height(24).padding({ left: 8, right: 8 }).textAlign(TextAlign.Center)
+            .onClick(() => {
+              this.cardDeck = 'stack';
+            })
+        }
+        .padding(2)
+        .height(28)
+        .backgroundColor(this.t().card)
+        .borderRadius(9)
+        .border({ width: 1, color: this.t().line, radius: 9 })
+      }
     }
-    .width('100%').margin({ bottom: 10 }).scrollBar(BarState.Off)
+    .width('100%').alignItems(VerticalAlign.Center).margin({ bottom: 6 })
   }
 
   @Builder
@@ -377,13 +468,15 @@ export struct BeansTab {
       this.cardTitle('机型预设包', '一份数据，两种用途')
       Row({ space: 8 }) {
         Button('专享\nKD-360X + DF64V3')
-          .layoutWeight(1).height(44).fontSize(11.5)
+          .type(ButtonType.Normal)
+          .layoutWeight(1).height(44).fontSize(12)
           .fontColor(this.presetId === 'kd360x' ? this.t().onBrand : this.t().ink)
           .backgroundColor(this.presetId === 'kd360x' ? this.t().brand : this.t().soft)
           .borderRadius(12)
           .onClick(() => this.onSelectPreset('kd360x'))
         Button('通用\n任意意式机')
-          .layoutWeight(1).height(44).fontSize(11.5)
+          .type(ButtonType.Normal)
+          .layoutWeight(1).height(44).fontSize(12)
           .fontColor(this.presetId === 'generic' ? this.t().onBrand : this.t().ink)
           .backgroundColor(this.presetId === 'generic' ? this.t().brand : this.t().soft)
           .borderRadius(12)
@@ -392,14 +485,16 @@ export struct BeansTab {
       .width('100%')
 
       TextInput({ text: this.espressoName, placeholder: '咖啡机' })
-        .height(40).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .placeholderFont({ size: 13 })
+        .height(40).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field).borderRadius(10)
         .margin({ top: 8 })
         .onChange((v: string) => {
           this.onChangeMachine(v, this.grinderName);
         })
       TextInput({ text: this.grinderName, placeholder: '磨豆机 / 刀盘' })
-        .height(40).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+        .placeholderFont({ size: 13 })
+        .height(40).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field).borderRadius(10)
         .margin({ top: 6 })
         .onChange((v: string) => {
@@ -425,14 +520,15 @@ export struct BeansTab {
 
       Row({ space: 6 }) {
         TextInput({ text: this.newMode, placeholder: '新模式名，如：低温长萃' })
-          .layoutWeight(1).height(40).fontSize(12.5).fontColor(this.t().ink).placeholderColor(this.t().faint)
+          .placeholderFont({ size: 13 })
+          .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
           .backgroundColor(this.t().field).borderRadius(10)
           .onChange((v: string) => {
             this.newMode = v;
           })
         Button('添加')
           .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .height(36).borderRadius(18).width(72)
+          .height(36).borderRadius(10).width(72)
           .onClick(() => {
             const m: string = this.newMode.trim();
             if (m !== '') {
@@ -458,9 +554,9 @@ export struct BeansTab {
         ForEach(this.allUsageRows, (it: BeanUsageRow) => {
           Column() {
             Row() {
-              Text(`${it.name} · ${it.n} 杯`).fontSize(12.5).fontColor(this.t().ink)
+              Text(`${it.name} · ${it.n} 杯`).fontSize(13).fontColor(this.t().ink)
               Blank()
-              Text(`${fmtN(it.g)} g`).fontSize(12.5).fontWeight(FontWeight.Bold).fontColor(this.t().coffee)
+              Text(`${fmtN(it.g)} g`).fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().coffee)
             }
             .width('100%')
             Row() {
@@ -477,25 +573,24 @@ export struct BeansTab {
     }
     .cardBox(this.t().card, this.t().line)
 
-        Button(this.deviceOpen ? '▾ 收起设备与机型设置' : '▸ 设备与机型设置（通常设一次就不用动）')
+        Button(this.deviceOpen ? '▾ 收起设备与机型设置' : '▸ 设备与机型设置')
           .softBtn(this.t().soft, this.t().brand, this.t().line)
-          .width('100%').height(44).borderRadius(22).fontSize(13.5).margin({ bottom: 10 })
+          .width('100%').height(44).borderRadius(12).fontSize(13).margin({ bottom: 10 })
       .onClick(() => {
         this.deviceOpen = !this.deviceOpen;
       })
     if (this.deviceOpen) {
       this.deviceCard()
     }
-    Text('赏味期提示为经验参考，因豆而异；本工具不把它当硬指标。')
-      .tinyText(this.t().faint)
-      .width('100%')
-      .padding({ left: 4, bottom: 16 })
+    Blank().height(12)
   }
 
   build() {
     Scroll(this.scroller) {
       Column() {
-        this.beanHeader()
+        if (!this.isWide || this.allBeans.length === 0) {
+          this.beanHeader()
+        }
 
         if (this.allBeans.length === 0) {
           Column() {
@@ -510,25 +605,27 @@ export struct BeansTab {
               .fontSize(13).fontColor(this.t().muted).textAlign(TextAlign.Center)
               .margin({ top: 6 })
             Button('新建第一支咖啡豆')
+              .type(ButtonType.Normal)
               .width(220).height(44).fontSize(14).fontColor(this.t().onBrand)
-              .backgroundColor(this.t().brand).borderRadius(22)
+              .backgroundColor(this.t().brand).borderRadius(12)
               .margin({ top: 18, bottom: 24 })
               .onClick(() => this.onNewBean())
           }
           .width('100%').padding({ left: 24, right: 24 })
-          .backgroundColor(this.t().card).borderRadius(18)
-          .border({ width: 1, color: this.t().line })
+          .backgroundColor(this.t().card).borderRadius(16)
+          .border({ width: 1, color: this.t().line, radius: 16 })
           .margin({ bottom: 12 })
         } else if (this.isWide) {
-          Row({ space: 16 }) {
+          Row({ space: 12 }) {
             Column() {
               this.stockOverview()
               this.weekCard()
               this.beanInsights()
             }
-            .width('100%').layoutWeight(1).alignItems(HorizontalAlign.Start)
+            .width('100%').layoutWeight(44).alignItems(HorizontalAlign.Start)
 
             Column() {
+              this.beanHeader()
               this.beanToolbar()
               BeanDeck({
                 beans: this.visibleBeans(),
@@ -537,6 +634,7 @@ export struct BeansTab {
                 restRules: this.restRules,
                 profileAliases: this.profileAliases,
                 deckScrollLock: $deckScrollLock,
+                cardDeck: $cardDeck,
                 getUsage: this.getUsage,
                 onEditBean: this.onEditBean,
                 onRepurchaseBean: this.onRepurchaseBean,
@@ -544,7 +642,7 @@ export struct BeansTab {
                 onDeleteBean: this.onDeleteBean
               })
             }
-            .width('100%').layoutWeight(1.35).alignItems(HorizontalAlign.Start)
+            .width('100%').layoutWeight(56).alignItems(HorizontalAlign.Start)
           }
           .width('100%').alignItems(VerticalAlign.Top)
         } else {
@@ -557,6 +655,7 @@ export struct BeansTab {
             restRules: this.restRules,
             profileAliases: this.profileAliases,
             deckScrollLock: $deckScrollLock,
+            cardDeck: $cardDeck,
             getUsage: this.getUsage,
             onEditBean: this.onEditBean,
             onRepurchaseBean: this.onRepurchaseBean,
@@ -568,13 +667,13 @@ export struct BeansTab {
         }
       }
       .width('100%')
-      .constraintSize({ minHeight: '100%', maxWidth: this.isWide ? 1180 : 1200 })
+      .constraintSize({ minHeight: '100%', maxWidth: 1080 })
       .justifyContent(FlexAlign.Start)
       .padding({
-        left: this.isWide ? 22 : 12,
-        right: this.isWide ? 22 : 12,
-        top: this.isWide ? 18 : 12,
-        bottom: 88
+        left: this.isWide ? 16 : 12,
+        right: this.isWide ? 16 : 12,
+        top: this.isWide ? 14 : 12,
+        bottom: 72
       })
     }
     .width('100%').height('100%').scrollBar(BarState.Off)

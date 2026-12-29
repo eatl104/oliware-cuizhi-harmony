@@ -337,7 +337,7 @@ export async function savePixelMapToAlbum(ctx: common.Context, pm: image.PixelMa
 
     const helper = photoAccessHelper.getPhotoAccessHelper(ctx);
     const cfg: photoAccessHelper.PhotoCreationConfig = {
-      title: `萃志卡片_${dateText}`,
+      title: `豆迹卡片_${dateText}`,
       fileNameExtension: 'png',
       photoType: photoAccessHelper.PhotoType.IMAGE
     };

@@ -42,6 +42,7 @@ function tinyText(muted: string) {
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
+  .type(ButtonType.Normal)
   .height(44)
   .fontSize(13.5)
   .fontColor(ink)
@@ -421,7 +422,7 @@ export struct BeanFormSheet {
     .width('100%').height(236)
     .backgroundColor(beanToneOf(this.formPreview))
     .border({ width: this.formPreview.cardStyle === '描边' ? 2 : 0, color: '#662E2519' })
-    .borderRadius(18).clip(true)
+    .borderRadius(10).clip(true)
   }
 
   @Builder
@@ -1015,8 +1016,9 @@ export struct BeanFormSheet {
       Divider().color(this.t().line)
       Column() {
         Button('保存咖啡豆')
+          .type(ButtonType.Normal)
           .width('100%').height(44).fontSize(14).fontWeight(FontWeight.Medium)
-          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(22)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(12)
           .enabled(this.canSave())
           .opacity(this.canSave() ? 1 : 0.42)
           .onClick(() => this.onSaveDraft(this.draft))

@@ -9,22 +9,50 @@ import {
 } from '../data/OliwareClient';
 import { Theme, themeOf } from '../model/Model';
 import { dispProfileName, PROFILE_ZH_MAP, sanitizeProfileAliases } from '../model/Logic';
+import { AiModelsResult, fetchAiModels } from '../data/AiClient';
+
+interface AiEndpointPreset {
+  label: string;
+  url: string;
+  model: string;
+}
+
+const AI_ENDPOINT_PRESETS: AiEndpointPreset[] = [
+  { label: '蚂蚁 MaaS', url: 'https://maas-api.antdigital.com/v1', model: 'deepseek-v4.1-flash-1214' },
+  { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { label: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3-flash-preview' },
+  { label: '阿里云百炼', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { label: 'Kimi', url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+  { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
+  { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' }
+];
+
+const AI_MODEL_PRESETS: string[] = [
+  'deepseek-v4.1-flash-1214',
+  'deepseek-v4-pro-0813',
+  'qwen4-max',
+  'kimi-k3.1-pro',
+  'glm-5.4',
+  'deepseek-chat',
+  'gemini-3-flash-preview'
+];
 
 @Extend(Text)
 function tinyText(muted: string) {
-  .fontSize(11.5)
+  .fontSize(12)
   .fontColor(muted)
   .lineHeight(16)
 }
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
+  .type(ButtonType.Normal)
   .height(36)
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(18)
-  .border({ width: 1, color: line })
+  .border({ width: 1, color: line, radius: 10 })
+  .borderRadius(10)
 }
 
 interface AliasRow {
@@ -53,12 +81,18 @@ export struct SettingsSheet {
 
   onToggleAutoSync: (on: boolean) => void = () => {};
   onSyncNow: () => void = () => {};
+  onTestSync: () => void = () => {};
   onSaveMachineHost: () => void = () => {};
   onDiscoverMachine: () => void = () => {};
   onSaveAiConfig: () => void = () => {};
   onSaveProfileAliases: (aliases: Record<string, string>) => void = () => {};
   onExportBackup: () => void = () => {};
   onImportBackup: () => void = () => {};
+  mediaStatsText: string = '';
+  onCleanupMedia: () => void = () => {};
+  recentErrorsText: string = '';
+  serverVersionText: string = '';
+  onClearErrors: () => void = () => {};
   onBackupMachine: () => void = () => {};
   onRestoreMachineProfiles: () => void = () => {};
   onSaveNickname: () => void = () => {};
@@ -75,9 +109,30 @@ export struct SettingsSheet {
   @State steamBusy: boolean = false;
   @State maint: OliwareMaintenance | null = null;
   @State maintBusy: boolean = false;
+  @State fetchedModels: string[] = [];
+  @State modelsBusy: boolean = false;
+  @State modelsHint: string = '';
 
   private t(): Theme {
     return themeOf(this.themeName);
+  }
+
+  private async handleFetchAiModels(): Promise<void> {
+    if (this.modelsBusy) {
+      return;
+    }
+    this.modelsBusy = true;
+    this.modelsHint = '';
+    const r: AiModelsResult = await fetchAiModels(this.aiBaseUrl, this.aiApiKey);
+    this.modelsBusy = false;
+    if (!r.ok) {
+      this.modelsHint = r.error;
+      this.onToast(r.error);
+      return;
+    }
+    this.fetchedModels = r.models;
+    this.modelsHint = `已拉取 ${r.models.length} 个对话模型（共 ${r.total} 个）`;
+    this.onToast(`已拉取 ${r.models.length} 个对话模型，点击标签即可选用`);
   }
 
   private openAliasEditor(): void {
@@ -224,7 +279,7 @@ export struct SettingsSheet {
   }
 
   private headerTitle(): string {
-    if (this.subPage === 'about') return '关于萃志';
+    if (this.subPage === 'about') return '关于豆迹';
     if (this.subPage === 'aliases') return '方案中文名称映射表';
     return '设置';
   }
@@ -253,17 +308,84 @@ export struct SettingsSheet {
 
       if (this.subPage === 'about') {
         Scroll() {
-          Column() {
-            Text(`萃志 ${this.appVersionName} · 鸿蒙原生`).fontSize(13).fontColor(this.t().muted).margin({ top: 12 })
-            if (this.appVersionCode > 0) {
-              Text(`Build ${this.appVersionCode}`).fontSize(11).fontColor(this.t().faint).margin({ top: 3 })
+          Column({ space: 12 }) {
+            Row({ space: 12 }) {
+              Image($r('app.media.icon'))
+                .width(56)
+                .height(56)
+                .borderRadius(14)
+                .border({ width: 1, color: this.t().line })
+              Column({ space: 3 }) {
+                Row({ space: 6 }) {
+                  Text('豆迹')
+                    .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+                  Text(`v${this.appVersionName}`)
+                    .fontSize(11).fontColor(this.t().brand)
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .backgroundColor(this.t().soft)
+                    .border({ width: 1, color: this.t().line, radius: 8 })
+                    .borderRadius(8)
+                }
+                Text('记下每支豆子的风味轨迹')
+                  .fontSize(13).fontColor(this.t().muted)
+                Text(this.appVersionCode > 0 ? `鸿蒙原生版 · Build ${this.appVersionCode}` : '鸿蒙原生版')
+                  .fontSize(11).fontColor(this.t().faint)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
             }
-            Text('家用意式萃取记录。豆子档案、每杯参数、风味与五维品鉴都保存在手机上，并支持自动同步到家里的 NAS。')
-              .fontSize(13).fontColor(this.t().ink).margin({ top: 12 }).lineHeight(20)
-            Text('既支持通过 NAS 地址和 ETag 并发保护做多端同步，也支持在「设置 → 本地备份」导出/合并标准 JSON 文件，外出离线或换机都能随时备份恢复。')
-              .fontSize(13).fontColor(this.t().ink).margin({ top: 8 }).lineHeight(20)
-            Text('参数与品鉴为家用简化参考 · 非专业检测')
-              .tinyText(this.t().faint).margin({ top: 16 })
+            .width('100%')
+            .padding(12)
+            .backgroundColor(this.t().soft)
+            .border({ width: 1, color: this.t().line })
+            .borderRadius(12)
+            .margin({ top: 12 })
+
+            Text('「豆迹」是一款面向家用意式玩家的鸿蒙原生萃取记录与调参助手，从开袋养豆到每一杯压力与流量曲线，完整留存每支豆子的最佳风味时刻。')
+              .fontSize(13).fontColor(this.t().ink).lineHeight(20)
+
+            Column({ space: 10 }) {
+              Column({ space: 3 }) {
+                Text('豆仓与风味档案').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+                Text('管理每支豆子的烘焙日期、养豆状态与剩余克重，记录粉液比、萃取参数、风味标签与五维品鉴。')
+                  .tinyText(this.t().muted).lineHeight(18)
+              }
+              .width('100%').alignItems(HorizontalAlign.Start)
+
+              Divider().color(this.t().line)
+
+              Column({ space: 3 }) {
+                Text('咖啡机实时直连').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+                Text('通过 WebSocket 实时捕捉温度、压力与流量曲线，支持方案中文映射、保养计数、周末蒸汽策略及机内方案库 .bin 备份恢复。')
+                  .tinyText(this.t().muted).lineHeight(18)
+              }
+              .width('100%').alignItems(HorizontalAlign.Start)
+
+              Divider().color(this.t().line)
+
+              Column({ space: 3 }) {
+                Text('智能辅助调参').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+                Text('可接入 OpenAI 兼容大模型进行多轮萃取诊断，也可一键复制结构化曲线与参数给任意对话助手。')
+                  .tinyText(this.t().muted).lineHeight(18)
+              }
+              .width('100%').alignItems(HorizontalAlign.Start)
+
+              Divider().color(this.t().line)
+
+              Column({ space: 3 }) {
+                Text('本地优先 · 多端互通').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+                Text('所有数据优先保存在本机，支持局域网 / 公网 NAS 自动同步（ETag 并发保护），也可随时导出或合并标准 JSON 备份，与网页版无缝互通。')
+                  .tinyText(this.t().muted).lineHeight(18)
+              }
+              .width('100%').alignItems(HorizontalAlign.Start)
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor(this.t().soft)
+            .border({ width: 1, color: this.t().line })
+            .borderRadius(12)
+
+            Blank().height(16)
           }
           .width('100%').alignItems(HorizontalAlign.Start)
         }
@@ -275,10 +397,12 @@ export struct SettingsSheet {
 
           Row({ space: 6 }) {
             TextInput({ text: this.newRawName, placeholder: '原始英文方案名' })
+              .placeholderFont({ size: 13 })
               .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
               .backgroundColor(this.t().field).borderRadius(8)
               .onChange((v: string) => { this.newRawName = v; })
             TextInput({ text: this.newZhName, placeholder: '中文显示名' })
+              .placeholderFont({ size: 13 })
               .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
               .backgroundColor(this.t().field).borderRadius(8)
               .onChange((v: string) => { this.newZhName = v; })
@@ -294,15 +418,16 @@ export struct SettingsSheet {
               ForEach(this.aliasRows, (row: AliasRow, idx: number) => {
                 Row({ space: 8 }) {
                   Column() {
-                    Text(row.raw).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+                    Text(row.raw).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                     Text(`默认：${dispProfileName(row.raw)}`).tinyText(this.t().faint)
                   }
                   .layoutWeight(1).alignItems(HorizontalAlign.Start)
 
                   TextInput({ text: row.zh, placeholder: dispProfileName(row.raw) })
+                    .placeholderFont({ size: 13 })
                     .layoutWeight(1.1).height(40).fontSize(13).fontColor(this.t().ink)
-                    .backgroundColor(this.t().field).borderRadius(7)
+                    .backgroundColor(this.t().field).borderRadius(10)
                     .onChange((v: string) => this.updateAliasRow(idx, v))
                 }
                 .width('100%')
@@ -318,8 +443,9 @@ export struct SettingsSheet {
           .layoutWeight(1).scrollBar(BarState.Off)
 
           Button('保存映射表')
+            .type(ButtonType.Normal)
             .width('100%').height(44).fontSize(14).fontWeight(FontWeight.Medium)
-            .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(22)
+            .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(12)
             .margin({ top: 10, bottom: 6 })
             .onClick(() => this.saveAliases())
         }
@@ -330,8 +456,9 @@ export struct SettingsSheet {
             Text('咖啡机实时直连（WebSocket）').tinyText(this.t().muted).margin({ top: 12 })
             Row({ space: 6 }) {
               TextInput({ text: this.machineHost, placeholder: '如 oliware.local:8080（留空关闭）' })
+                .placeholderFont({ size: 13 })
                 .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
-                .backgroundColor(this.t().field).borderRadius(7)
+                .backgroundColor(this.t().field).borderRadius(10)
                 .onChange((v: string) => {
                   this.machineHost = v;
                 })
@@ -393,11 +520,11 @@ export struct SettingsSheet {
                   Text('耗材与保养计数').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
                   if (this.maint !== null) {
                     Text(` · 原厂累计 ${this.maint.totalShots} 杯`)
-                      .fontSize(11.5).fontColor(this.t().brand)
+                      .fontSize(12).fontColor(this.t().brand)
                   }
                   Blank()
                   Text(this.maintBusy ? '读取中…' : '刷新')
-                    .fontSize(11.5).fontColor(this.t().brand)
+                    .fontSize(12).fontColor(this.t().brand)
                     .onClick(() => this.loadMachineControlState())
                 }
                 .width('100%')
@@ -455,7 +582,7 @@ export struct SettingsSheet {
                 Row() {
                   Text('设备诊断 (/api/diag)').tinyText(this.t().muted)
                   Blank()
-                  Text('收起').fontSize(11.5).fontColor(this.t().brand)
+                  Text('收起').fontSize(12).fontColor(this.t().brand)
                     .onClick(() => { this.diagText = ''; })
                 }.width('100%')
                 Text(this.diagText)
@@ -471,9 +598,30 @@ export struct SettingsSheet {
 
             Divider().color(this.t().line).margin({ top: 12, bottom: 10 })
 
-            Text('AI 调参分析（OpenAI 兼容接口 · 选填）').tinyText(this.t().muted)
+            Text('智能调参（OpenAI 兼容接口 · 选填）').tinyText(this.t().muted)
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(AI_ENDPOINT_PRESETS, (ep: AiEndpointPreset) => {
+                Text(ep.label)
+                  .fontSize(12)
+                  .fontColor(this.aiBaseUrl.trim() === ep.url ? this.t().onBrand : this.t().ink)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .backgroundColor(this.aiBaseUrl.trim() === ep.url ? this.t().brand : this.t().field)
+                  .border({ width: 1, color: this.aiBaseUrl.trim() === ep.url ? this.t().brand : this.t().line, radius: 7 })
+                  .borderRadius(7)
+                  .margin({ right: 6, top: 6 })
+                  .onClick(() => {
+                    this.aiBaseUrl = ep.url;
+                    if (this.aiModel.trim() === '' || AI_ENDPOINT_PRESETS.some((x: AiEndpointPreset): boolean => x.model === this.aiModel.trim())) {
+                      this.aiModel = ep.model;
+                    }
+                  })
+              }, (ep: AiEndpointPreset) => `aiep-${ep.label}-${this.aiBaseUrl === ep.url ? 1 : 0}`)
+            }
+            .width('100%')
+
             TextInput({ text: this.aiBaseUrl, placeholder: '接口地址，如 https://api.deepseek.com/v1' })
-              .height(40).fontSize(12.5).fontColor(this.t().ink).backgroundColor(this.t().field).borderRadius(7).margin({ top: 4 })
+              .placeholderFont({ size: 13 })
+              .height(40).fontSize(13).fontColor(this.t().ink).backgroundColor(this.t().field).borderRadius(10).margin({ top: 6 })
               .onChange((v: string) => { this.aiBaseUrl = v; })
             if (this.aiBaseUrl.trim().startsWith('http://')) {
               Text('当前为明文 HTTP：API Key 与记录内容会以明文发往该地址，仅建议本地 / 局域网使用。')
@@ -481,40 +629,103 @@ export struct SettingsSheet {
             }
             Row({ space: 6 }) {
               TextInput({ text: this.aiApiKey, placeholder: 'API Key（选填，本地/免鉴权接口可留空）' })
+                .placeholderFont({ size: 13 })
                 .type(InputType.Password)
-                .layoutWeight(1).height(40).fontSize(12.5).fontColor(this.t().ink)
-                .backgroundColor(this.t().field).borderRadius(7)
+                .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
+                .backgroundColor(this.t().field).borderRadius(10)
                 .onChange((v: string) => { this.aiApiKey = v; })
               TextInput({ text: this.aiModel, placeholder: '模型名 如 deepseek-chat' })
-                .width(126).height(40).fontSize(12.5).fontColor(this.t().ink)
-                .backgroundColor(this.t().field).borderRadius(7)
+                .placeholderFont({ size: 13 })
+                .width(142).height(40).fontSize(13).fontColor(this.t().ink)
+                .backgroundColor(this.t().field).borderRadius(10)
                 .onChange((v: string) => { this.aiModel = v; })
             }
             .width('100%').margin({ top: 6 })
+
+            if (this.modelsHint !== '' || this.fetchedModels.length > 0) {
+              Row() {
+                Text(this.modelsHint !== '' ? this.modelsHint : `已拉取 ${this.fetchedModels.length} 个模型`)
+                  .tinyText(this.fetchedModels.length > 0 ? this.t().muted : this.t().warn)
+                  .layoutWeight(1)
+                if (this.fetchedModels.length > 0) {
+                  Text('恢复预设')
+                    .fontSize(12).fontColor(this.t().brand)
+                    .onClick(() => {
+                      this.fetchedModels = [];
+                      this.modelsHint = '';
+                    })
+                }
+              }
+              .width('100%').margin({ top: 6 })
+            }
+
+            if (this.fetchedModels.length > 0) {
+              Scroll() {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.fetchedModels, (m: string) => {
+                    Text(m)
+                      .fontSize(11)
+                      .fontColor(this.aiModel.trim() === m ? this.t().onBrand : this.t().muted)
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .backgroundColor(this.aiModel.trim() === m ? this.t().brand : this.t().soft)
+                      .border({ width: 1, color: this.aiModel.trim() === m ? this.t().brand : this.t().line, radius: 7 })
+                      .borderRadius(7)
+                      .margin({ right: 5, top: 5 })
+                      .onClick(() => { this.aiModel = m; })
+                  }, (m: string) => `aim-live-${m}-${this.aiModel === m ? 1 : 0}`)
+                }
+                .width('100%')
+              }
+              .width('100%').constraintSize({ maxHeight: 156 })
+              .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+              .margin({ top: 4 })
+            } else {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(AI_MODEL_PRESETS, (m: string) => {
+                  Text(m)
+                    .fontSize(11)
+                    .fontColor(this.aiModel.trim() === m ? this.t().onBrand : this.t().muted)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .backgroundColor(this.aiModel.trim() === m ? this.t().brand : this.t().soft)
+                    .border({ width: 1, color: this.aiModel.trim() === m ? this.t().brand : this.t().line, radius: 7 })
+                    .borderRadius(7)
+                    .margin({ right: 5, top: 6 })
+                    .onClick(() => { this.aiModel = m; })
+                }, (m: string) => `aim-${m}-${this.aiModel === m ? 1 : 0}`)
+              }
+              .width('100%')
+            }
             Row({ space: 8 }) {
-              Button('保存 AI 配置')
+              Button(this.modelsBusy ? '拉取中…' : '拉取模型列表')
+                .softBtn(this.t().field, this.t().ink, this.t().line)
+                .layoutWeight(1).height(36)
+                .enabled(!this.modelsBusy)
+                .onClick(() => this.handleFetchAiModels())
+              Button('保存智能调参配置')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
                 .layoutWeight(1).height(36)
                 .onClick(() => this.onSaveAiConfig())
             }
             .width('100%').margin({ top: 6 })
-            Text('不填也可在记录详情页点「复制给 AI」粘贴到任意聊天助手；填好后可直接在 App 内出调参建议。')
+            Text('不填也可在记录详情页点「复制给其他模型」粘贴到任意聊天助手；填好后可直接在 App 内多轮调参。')
               .tinyText(this.t().faint).margin({ top: 4 })
 
             Divider().color(this.t().line).margin({ top: 12, bottom: 10 })
 
             Text('NAS 同步').tinyText(this.t().muted)
             TextInput({ text: this.syncUrl, placeholder: DEFAULT_SYNC_URL })
+              .placeholderFont({ size: 13 })
               .height(40).fontSize(13).fontColor(this.t().ink)
-              .backgroundColor(this.t().field).borderRadius(7)
+              .backgroundColor(this.t().field).borderRadius(10)
               .margin({ top: 4 })
               .onChange((v: string) => {
                 this.syncUrl = v;
               })
             TextInput({ text: this.syncToken, placeholder: '同步鉴权口令（局域网无密码可留空；支持 Bearer / Basic）' })
+              .placeholderFont({ size: 13 })
               .type(InputType.Password)
-              .height(40).fontSize(12.5).fontColor(this.t().ink)
-              .backgroundColor(this.t().field).borderRadius(7)
+              .height(40).fontSize(13).fontColor(this.t().ink)
+              .backgroundColor(this.t().field).borderRadius(10)
               .margin({ top: 6 })
               .onChange((v: string) => {
                 this.syncToken = v;
@@ -534,20 +745,23 @@ export struct SettingsSheet {
             Row({ space: 8 }) {
               Button(this.syncing ? '同步中…' : '立即同步')
                 .layoutWeight(1).height(36).fontSize(13).fontWeight(FontWeight.Medium)
-                .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(18)
+                .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
                 .enabled(!this.syncing)
                 .onClick(() => this.onSyncNow())
               Button('测试连接')
                 .softBtn(this.t().soft, this.t().brand, this.t().line)
                 .height(36)
                 .enabled(!this.syncing)
-                .onClick(() => this.onSyncNow())
+                .onClick(() => this.onTestSync())
             }
             .width('100%').margin({ top: 8 })
 
-            Text(this.syncStatusText !== '' ? this.syncStatusText : '数据同时保存在本机，NAS 暂时连不上也不会丢。')
+            Text(this.syncStatusText !== '' ? this.syncStatusText : (this.serverVersionText !== '' ? this.serverVersionText : '数据同时保存在本机，NAS 暂时连不上也不会丢。'))
               .tinyText(this.syncOk ? this.t().ok : this.t().muted)
               .margin({ top: 6 })
+            if (this.serverVersionText !== '' && this.syncStatusText !== '') {
+              Text(this.serverVersionText).tinyText(this.t().faint).margin({ top: 2 })
+            }
 
             Divider().color(this.t().line).margin({ top: 12, bottom: 10 })
 
@@ -565,6 +779,35 @@ export struct SettingsSheet {
             .width('100%').margin({ top: 6 })
             Text('导出的 JSON 含豆卡、照片与方案映射表，与网页版和 NAS 数据格式一致；导入时按 ID 智能合并。')
               .tinyText(this.t().faint).margin({ top: 4 })
+
+            Divider().color(this.t().line).margin({ top: 12, bottom: 10 })
+            Text('本地媒体缓存（豆卡图 / 分享图）').tinyText(this.t().muted)
+            Row({ space: 8 }) {
+              Text(this.mediaStatsText !== '' ? this.mediaStatsText : '统计中…')
+                .fontSize(12).fontColor(this.t().ink).layoutWeight(1)
+              Button('清理未引用图片')
+                .softBtn(this.t().soft, this.t().brand, this.t().line)
+                .height(36)
+                .onClick(() => this.onCleanupMedia())
+            }
+            .width('100%').margin({ top: 6 })
+
+            if (this.recentErrorsText !== '') {
+              Divider().color(this.t().line).margin({ top: 12, bottom: 10 })
+              Row() {
+                Text('最近错误记录（同步 / 补录 / 打印 / 提醒）').tinyText(this.t().muted).layoutWeight(1)
+                Text('清空')
+                  .fontSize(12).fontColor(this.t().brand)
+                  .padding({ left: 8, right: 4, top: 2, bottom: 2 })
+                  .onClick(() => this.onClearErrors())
+              }
+              .width('100%')
+              Text(this.recentErrorsText)
+                .fontSize(11).lineHeight(16).fontColor(this.t().ink)
+                .width('100%').padding(8).margin({ top: 6 })
+                .backgroundColor(this.t().field).borderRadius(8)
+                .copyOption(CopyOptions.LocalDevice)
+            }
 
             if (this.machineHost.trim() !== '') {
               Row({ space: 8 }) {
@@ -599,8 +842,9 @@ export struct SettingsSheet {
             Text('昵称（卡片署名）').tinyText(this.t().muted)
             Row({ space: 6 }) {
               TextInput({ text: this.nickInput, placeholder: '如：白客' })
+                .placeholderFont({ size: 13 })
                 .layoutWeight(1).height(40).fontSize(13).fontColor(this.t().ink)
-                .backgroundColor(this.t().field).borderRadius(7)
+                .backgroundColor(this.t().field).borderRadius(10)
                 .onChange((v: string) => {
                   this.nickInput = v;
                 })
@@ -611,7 +855,7 @@ export struct SettingsSheet {
             .width('100%').margin({ top: 4 })
 
             Text('关于').tinyText(this.t().muted).margin({ top: 14 })
-            Button('关于「萃志」')
+            Button('关于「豆迹」')
               .softBtn(this.t().soft, this.t().muted, this.t().line)
               .width('100%').margin({ top: 4 })
               .onClick(() => {

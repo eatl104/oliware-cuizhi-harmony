@@ -753,7 +753,7 @@ export async function fetchOliwareShotProfile(hostInput: string, fileName: strin
  * 从手机本地选择备份文件补充萃取曲线：
  * - 支持单个机内 .bin 文件（如 0012.bin）
  * - 支持「一键备份咖啡机」导出的 oliware-machine-backup-*.json
- * - 支持「萃志」导出的 cuizhi-backup-*.json（提取其中含 screenProfile 的历史记录）
+ * - 支持「豆迹」导出的 cuizhi-backup-*.json（提取其中含 screenProfile 的历史记录）
  */
 export async function pickBackupShotProfiles(ctx: common.UIAbilityContext): Promise<BackupShotOption[]> {
   let file: fs.File | null = null;
@@ -821,7 +821,7 @@ export async function pickBackupShotProfiles(ctx: common.UIAbilityContext): Prom
       return results;
     }
 
-    // 2b) 「萃志」JSON 备份：{ shots: Shot[] }
+    // 2b) 「豆迹」JSON 备份：{ shots: Shot[] }
     const appDoc: AppDoc = rawObj as AppDoc;
     if (appDoc && Array.isArray(appDoc.shots)) {
       appDoc.shots.forEach((s: Shot, idx: number) => {

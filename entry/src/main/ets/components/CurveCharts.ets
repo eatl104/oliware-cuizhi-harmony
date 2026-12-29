@@ -1152,19 +1152,22 @@ export struct ScreenProfileSection {
         .layoutWeight(1)
 
         Button('关闭')
+          .type(ButtonType.Normal)
           .height(32).fontSize(12).fontColor(this.t().ink)
-          .backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(16)
+          .backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 10 }).borderRadius(10)
           .padding({ left: 14, right: 14 })
           .onClick(() => { this.fullScreen = false; })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 14, bottom: 10 })
+      .padding({ left: 16, right: 16, top: 44, bottom: 10 })
       .backgroundColor(this.t().screen)
       .border({ width: { bottom: 1 }, color: this.t().line })
 
       Scroll() {
         Column() {
-          this.chartStage(this.fullChartWidth, 260, true)
+          ForEach([this.fullChartWidth], (fw: number) => {
+            this.chartStage(fw, 280, true)
+          }, (fw: number) => `fs-stage-${fw}-${this.profile.duration}`)
 
           Row() {
             Text('0s').fontSize(10.5).fontColor(this.t().faint)
@@ -1184,19 +1187,19 @@ export struct ScreenProfileSection {
             Column() {
               Text(this.curPressureText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#B6873C')
               Text('压力 bar').fontSize(10).fontColor(this.t().muted)
-            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 12 }).borderRadius(12)
             Column() {
               Text(this.curFlowText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#2684AB')
               Text('泵流 ml/s').fontSize(10).fontColor(this.t().muted)
-            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 12 }).borderRadius(12)
             Column() {
               Text(this.curWeightText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#2D7F62')
               Text('液重 g').fontSize(10).fontColor(this.t().muted)
-            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 12 }).borderRadius(12)
             Column() {
               Text(this.curTempText).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#D4882A')
               Text('温度 °C').fontSize(10).fontColor(this.t().muted)
-            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(12)
+            }.layoutWeight(1).padding(8).backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 12 }).borderRadius(12)
           }
           .width('100%')
           .margin({ top: 10 })
@@ -1204,14 +1207,15 @@ export struct ScreenProfileSection {
           if (this.curAdvText !== '' || this.curStageText !== '') {
             Text(`${this.curStageText !== '' ? `${this.curStageText} · ` : ''}${this.curAdvText}`)
               .fontSize(11.5).fontColor(this.t().ink)
-              .width('100%').padding(9).backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(10).margin({ top: 8 })
+              .width('100%').padding(9).backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 10 }).borderRadius(10).margin({ top: 8 })
           }
 
           if (this.profile.samples.length >= 2) {
             Row({ space: 8 }) {
               Button(this.playing ? '⏸' : '▶')
+                .type(ButtonType.Normal)
                 .width(36).height(32).fontSize(14).fontColor(this.t().onBrand)
-                .backgroundColor(this.t().brand).borderRadius(16).padding(0)
+                .backgroundColor(this.t().brand).borderRadius(10).padding(0)
                 .onClick(() => this.toggleReplay())
               Slider({
                 value: this.scrubMs < 0 ? 0 : this.scrubMs,
@@ -1229,8 +1233,9 @@ export struct ScreenProfileSection {
                   }
                 })
               Button(`${this.playSpeed}x`)
+                .type(ButtonType.Normal)
                 .height(28).fontSize(11).fontColor(this.t().ink)
-                .backgroundColor(this.t().card).border({ width: 1, color: this.t().line }).borderRadius(14).padding({ left: 10, right: 10 })
+                .backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 10 }).borderRadius(10).padding({ left: 10, right: 10 })
                 .onClick(() => this.toggleSpeed())
             }
             .width('100%').margin({ top: 10 })
@@ -1463,6 +1468,8 @@ export struct AgeProgressBar {
   @Prop customMax: number = -1;
   @Prop customTip: string = '';
   @Prop themeName: string = 'obsidian';
+  @Prop actionLabel: string = '';
+  onActionClick: () => void = () => {};
 
   private t(): Theme {
     return themeOf(this.themeName);
@@ -1480,31 +1487,20 @@ export struct AgeProgressBar {
     return Math.max(w.max + 7, daysSince(this.roastDate) + 3, 28);
   }
 
-  private ageWinLeft(): number {
-    const w: RestWindow = this.win();
-    return w.min / this.ageAxis() * 100;
-  }
-
-  private ageWinWidth(): number {
-    const w: RestWindow = this.win();
-    return Math.max(2, (w.max - w.min) / this.ageAxis() * 100);
-  }
-
-  /** 修复原版误读 currentBean 烘焙度的 Bug，统一使用当前传入的 this.roast 计算比例。 */
   private ageCur(): number {
     const d: number = daysSince(this.roastDate);
     const axis: number = this.ageAxis();
-    return Math.min(d, axis) / axis * 100;
+    return Math.max(4, Math.min(100, Math.min(d, axis) / axis * 100));
   }
 
   private ageColor(): string {
     const d: number = daysSince(this.roastDate);
     const w: RestWindow = this.win();
     if (d < w.min) {
-      return this.t().warn;
+      return this.t().coffee;
     }
     if (d > w.max) {
-      return this.t().danger;
+      return this.t().warn;
     }
     return this.t().ok;
   }
@@ -1513,47 +1509,42 @@ export struct AgeProgressBar {
     const d: number = daysSince(this.roastDate);
     const w: RestWindow = this.win();
     const label: string = d < w.min ? '养豆中' : (d > w.max ? '偏老' : '适饮期');
-    return `第 ${d} 天 · ${label}（适饮 ${w.min}–${w.max} 天）`;
+    return `第 ${d} 天 · ${label}（${w.min}–${w.max}天）`;
   }
 
   build() {
     Column() {
-      Stack({ alignContent: Alignment.TopStart }) {
-        Row().width('100%').height(9).backgroundColor(this.t().chip).borderRadius(5).margin({ top: 3 })
-        Row() {
-          Blank().width(`${this.ageWinLeft()}%`)
-          Row()
-            .width(`${this.ageWinWidth()}%`)
-            .height(9)
-            .backgroundColor(this.t().okbg)
-            .borderRadius(5)
-            .margin({ top: 3 })
-          Blank()
-        }
-        .width('100%')
-        Row() {
-          Blank().width(`${this.ageCur()}%`)
-          Row().width(4).height(15).backgroundColor(this.ageColor()).borderRadius(2)
-          Blank()
-        }
-        .width('100%')
+      // 实心彩色进度条（严格对齐原型）
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width('100%').height(6)
+          .backgroundColor(this.t().chip)
+          .borderRadius(3)
+        Row()
+          .width(`${this.ageCur()}%`).height(6)
+          .backgroundColor(this.ageColor())
+          .borderRadius(3)
       }
       .width('100%')
-      .height(15)
+      .height(6)
 
-      Row() {
-        Text('烘焙日').tinyText(this.t().faint)
-        Blank()
+      Row({ space: 4 }) {
         Text(this.ageTipShort())
-          .fontSize(11.5)
-          .fontColor(this.ageColor())
-        Blank()
-        Text(`${this.ageAxis()} 天`).tinyText(this.t().faint)
+          .fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.ageColor())
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (this.actionLabel !== '') {
+          Text(this.actionLabel)
+            .fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+            .maxLines(1)
+            .onClick(() => this.onActionClick())
+        }
       }
       .width('100%')
-      .margin({ top: 4 })
+      .alignItems(VerticalAlign.Center)
+      .margin({ top: 7 })
     }
     .width('100%')
-    .margin({ top: 8 })
+    .margin({ top: 10 })
   }
 }

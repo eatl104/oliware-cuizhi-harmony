@@ -13,7 +13,7 @@ import { LabelPrintSheet } from './LabelPrintSheet';
 
 @Extend(Text)
 function tinyText(muted: string) {
-  .fontSize(11.5)
+  .fontSize(12)
   .fontColor(muted)
   .lineHeight(16)
 }
@@ -26,6 +26,7 @@ export struct BeanDeck {
   @Prop restRules: Record<string, RestRuleItem> = {};
   @Prop profileAliases: Record<string, string> = {};
   @Link deckScrollLock: boolean;
+  @Link cardDeck: string;
   getUsage: (b: Bean) => Usage = (): Usage => {
     return { pg: 0, pp: 0, used: 0, left: 0, calib: false, calibAt: '', after: 0 };
   };
@@ -34,7 +35,6 @@ export struct BeanDeck {
   onCalibrateBean: (b: Bean) => void = () => {};
   onDeleteBean: (b: Bean) => void = () => {};
 
-  @State cardDeck: string = 'fan';
   @State cardIdx: number = 0;
   @State deckDX: number = 0;
   @State deckDY: number = 0;
@@ -379,66 +379,36 @@ export struct BeanDeck {
   @Builder
   deckBar() {
     Column() {
-      Row() {
-        Row({ space: 2 }) {
-          Text('扇形')
-            .fontSize(12)
-            .fontColor(this.cardDeck === 'fan' ? this.t().onBrand : this.t().muted)
-            .backgroundColor(this.cardDeck === 'fan' ? this.t().brand : '#00000000')
-            .borderRadius(16).height(32).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
-            .onClick(() => {
-              if (this.cardDeck !== 'fan') {
-                this.cardDeck = 'fan';
-                this.deckDX = 0;
-                this.deckDY = 0;
-              }
-            })
-          Text('卡堆')
-            .fontSize(12)
-            .fontColor(this.cardDeck === 'stack' ? this.t().onBrand : this.t().muted)
-            .backgroundColor(this.cardDeck === 'stack' ? this.t().brand : '#00000000')
-            .borderRadius(16).height(32).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
-            .onClick(() => {
-              if (this.cardDeck !== 'stack') {
-                this.cardDeck = 'stack';
-                this.deckDX = 0;
-                this.deckDY = 0;
-              }
-            })
-        }
-        .padding(2)
-        .height(36)
-        .backgroundColor(this.t().card)
-        .borderRadius(18)
-        .border({ width: 1, color: this.t().line })
-
-        Blank()
-
-        Row({ space: 6 }) {
-          Text(`${this.beans.length > 0 ? this.deckI() + 1 : 0}/${this.beans.length}`)
-            .fontSize(11.5).fontColor(this.t().muted)
-          Text(this.deckActionsOpen() ? '收起' : '管理')
-            .fontSize(12).fontColor(this.deckActionsOpen() ? this.t().onBrand : this.t().brand)
-            .backgroundColor(this.deckActionsOpen() ? this.t().brand : this.t().soft)
-            .borderRadius(18).height(36).padding({ left: 14, right: 14 }).textAlign(TextAlign.Center)
-            .onClick(() => {
-              const front: Bean | undefined = this.deckFront();
-              if (front !== undefined) {
-                this.toggleBeanActions(front.id);
-              }
-            })
-        }
+      Row({ space: 6 }) {
+        Text('轻点豆卡可管理')
+          .fontSize(11).fontColor(this.t().faint)
+          .layoutWeight(1)
+        Text(`${this.beans.length > 0 ? this.deckI() + 1 : 0}/${this.beans.length}`)
+          .fontSize(11.5).fontColor(this.t().muted)
+        Text(this.deckActionsOpen() ? '收起' : '管理')
+          .fontSize(11.5).fontWeight(FontWeight.Medium)
+          .fontColor(this.deckActionsOpen() ? this.t().onBrand : this.t().brand)
+          .backgroundColor(this.deckActionsOpen() ? this.t().brand : this.t().soft)
+          .border({ width: 1, color: this.deckActionsOpen() ? this.t().brand : this.t().line, radius: 7 })
+          .borderRadius(7).height(24).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
+          .onClick(() => {
+            const front: Bean | undefined = this.deckFront();
+            if (front !== undefined) {
+              this.toggleBeanActions(front.id);
+            }
+          })
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       if (this.deckActionsOpen() && this.deckFront() !== undefined) {
         Column() {
           this.beanActionsRow(this.deckFront() as Bean)
         }
-        .width('100%').margin({ top: 8 })
+        .width('100%').margin({ top: 6 })
       }
     }
-    .width('100%').margin({ bottom: 10 })
+    .width('100%').margin({ bottom: 6 })
   }
 
   @Builder
@@ -448,7 +418,7 @@ export struct BeanDeck {
       .height('100%')
       .borderRadius(22)
       .backgroundColor(beanToneOf(b))
-      .border({ width: b.cardStyle === '描边' ? 2 : 0, color: '#662E2519' })
+      .border({ width: b.cardStyle === '描边' ? 2 : 0, color: '#662E2519', radius: 22 })
   }
 
   @Builder
@@ -467,7 +437,7 @@ export struct BeanDeck {
       Column() {
         Row() {
           Column() {
-            Text(b.name).fontSize(20.5).fontWeight(FontWeight.Bold).fontColor(beanInkOf(b))
+            Text(b.name).fontSize(20).fontWeight(FontWeight.Bold).fontColor(beanInkOf(b))
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
             if (b.brand !== undefined && b.brand !== '') {
               Text(b.brand).fontSize(12).fontColor(beanSubInkOf(b)).margin({ top: 2 })
@@ -503,7 +473,7 @@ export struct BeanDeck {
             Text(starStr(b.rating || 0)).fontSize(13).fontColor(beanSubInkOf(b))
           }
           if (b.favorite === true) {
-            Text('★ 收藏').fontSize(10.5).fontColor(beanSubInkOf(b))
+            Text('★ 收藏').fontSize(11).fontColor(beanSubInkOf(b))
           }
           Text(b.roast)
             .fontSize(11).fontColor(beanInkOf(b))
@@ -517,7 +487,7 @@ export struct BeanDeck {
           }
           if (batchCountOf(b) > 1) {
             Text(`第 ${batchCountOf(b)} 批`)
-              .fontSize(10.5).fontWeight(FontWeight.Medium).fontColor(beanInkOf(b))
+              .fontSize(11).fontWeight(FontWeight.Medium).fontColor(beanInkOf(b))
               .backgroundColor('#3DFFFFFF')
               .borderRadius(10).padding({ left: 7, right: 7, top: 3, bottom: 3 })
           }
@@ -530,7 +500,7 @@ export struct BeanDeck {
         if (b.recipe !== undefined && b.recipe !== '') {
           Column({ space: 4 }) {
             Text('包装建议').fontSize(10).fontColor(beanSubInkOf(b))
-            Text(b.recipe).fontSize(11.5).fontColor(beanInkOf(b)).lineHeight(16)
+            Text(b.recipe).fontSize(12).fontColor(beanInkOf(b)).lineHeight(16)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .width('100%')
@@ -575,7 +545,7 @@ export struct BeanDeck {
               Text('豆').fontSize(18).fontWeight(FontWeight.Bold).fontColor(beanSubInkOf(b))
             }
             .width(46).height(46)
-            Text('未添加包装图').fontSize(10.5).fontColor(beanSubInkOf(b))
+            Text('未添加包装图').fontSize(11).fontColor(beanSubInkOf(b))
           }
           .width(112).height(132)
           .backgroundColor('#12FFFFFF')
@@ -592,7 +562,7 @@ export struct BeanDeck {
     .width('100%').height('100%')
     .borderRadius(22)
     .backgroundColor(beanToneOf(b))
-    .border({ width: b.cardStyle === '描边' ? 2 : 0, color: '#662E2519' })
+    .border({ width: b.cardStyle === '描边' ? 2 : 0, color: '#662E2519', radius: 22 })
     .clip(true)
     .draggable(false)
   }
@@ -608,6 +578,8 @@ export struct BeanDeck {
     }
     .width('100%')
     .height('100%')
+    .borderRadius(22)
+    .clip(true)
     .translate({ x: this.deckRoleX(this.deckRole(b)), y: this.deckRoleY(this.deckRole(b)) })
     .rotate({ angle: this.deckRoleAngle(this.deckRole(b)) })
     .scale({
@@ -646,7 +618,7 @@ export struct BeanDeck {
         Column({ space: 3 }) {
           Row({ space: 6 }) {
             Text(b.brand !== undefined && b.brand !== '' ? b.brand : '未填烘焙商')
-              .fontSize(10.5).fontColor(this.t().faint)
+              .fontSize(11).fontColor(this.t().faint)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
             if (b.favorite === true) {
@@ -655,7 +627,7 @@ export struct BeanDeck {
           }
           .width('100%')
 
-          Text(b.name).fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text(b.name).fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
 
           Row({ space: 5 }) {
@@ -687,13 +659,13 @@ export struct BeanDeck {
 
           if (b.flavor !== undefined && b.flavor.length > 0) {
             Text(b.flavor.join(' · '))
-              .fontSize(11.5).fontColor(this.t().muted)
+              .fontSize(12).fontColor(this.t().muted)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }
 
           if (beanOriginLineOf(b) !== '') {
             Text(beanOriginLineOf(b))
-              .fontSize(10.5).fontColor(this.t().faint)
+              .fontSize(11).fontColor(this.t().faint)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }
 

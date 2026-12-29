@@ -34,19 +34,20 @@ function cardBox(bg: string, line: string) {
 
 @Extend(Text)
 function tinyText(muted: string) {
-  .fontSize(11.5)
+  .fontSize(12)
   .fontColor(muted)
   .lineHeight(16)
 }
 
 @Extend(Button)
 function softBtn(bg: string, ink: string, line: string) {
+  .type(ButtonType.Normal)
   .height(36)
   .fontSize(13)
   .fontColor(ink)
   .backgroundColor(bg)
-  .borderRadius(18)
-  .border({ width: 1, color: line })
+  .border({ width: 1, color: line, radius: 10 })
+  .borderRadius(10)
 }
 
 @Component
@@ -130,12 +131,14 @@ export struct BrewTab {
   @State pendingFlow: FlowSample[] = [];
   @State flowPending: boolean = false;
   @State justSaved: boolean = false;
+  @State paramsOpen: boolean = false;
   @State manualParamsOpen: boolean = false;
   @State syncedFromMachine: boolean = false;
   @State syncedProfileLabel: string = '';
   @State desiredProfileName: string = '';
   @State desiredProfileRev: number = 0;
   @State tasteOpen: boolean = false;
+  @State moreInfoOpen: boolean = false;
   @State sensoryOpen: boolean = false;
   private syncedProfile: OliwareProfileItem | null = null;
   @State flavorFull: boolean = false;
@@ -169,7 +172,7 @@ export struct BrewTab {
   }
 
   private isRoomWide(): boolean {
-    return this.isWide && (this.layoutWidth <= 0 || this.layoutWidth >= 700);
+    return this.isWide && (this.layoutWidth <= 0 || this.layoutWidth >= 920);
   }
 
   private roomCompact(): boolean {
@@ -318,11 +321,13 @@ export struct BrewTab {
     const editShot: Shot | null = this.getEditTarget();
     if (editShot !== null) {
       this.applyShot(editShot);
+      this.paramsOpen = true;
       if (this.isRoomWide()) {
         this.openRoomy();
       }
       return;
     }
+    this.paramsOpen = false;
     this.loadCurrentBeanBaseline();
   }
 
@@ -339,6 +344,7 @@ export struct BrewTab {
     this.editingBatchId = '';
     this.editingOldFlow = [];
     this.justSaved = false;
+    this.paramsOpen = false;
     this.fShotPhoto = '';
     this.fScreenProfile = null;
     this.shotPhotoMessage = '';
@@ -461,6 +467,7 @@ export struct BrewTab {
     this.editingBatchId = '';
     this.editingOldFlow = [];
     this.justSaved = false;
+    this.paramsOpen = false;
     this.fShotPhoto = '';
     this.fScreenProfile = null;
     this.shotPhotoMessage = '';
@@ -652,7 +659,7 @@ export struct BrewTab {
   @Builder
   cardTitle(title: string, mini: string) {
     Row() {
-      Text(title).fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+      Text(title).fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
       Blank()
       if (mini !== '') {
         Text(mini).tinyText(this.t().faint)
@@ -665,7 +672,7 @@ export struct BrewTab {
   @Builder
   chipBtn(label: string, on: boolean, cb: () => void) {
     Text(label)
-      .fontSize(12.5)
+      .fontSize(13)
       .fontColor(on ? this.t().onBrand : this.t().ink)
       .backgroundColor(on ? this.t().brand : this.t().chip)
       .padding({ left: 11, right: 11, top: 6, bottom: 6 })
@@ -812,7 +819,7 @@ export struct BrewTab {
     Column() {
       Row() {
         Text(this.fScreenProfile !== null ? '已记录萃取曲线' : '补充萃取曲线')
-          .fontSize(14).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          .fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         Text(this.fScreenProfile !== null ? '随本杯保存' : '支持在线 API / 备份')
           .tinyText(this.t().faint).margin({ left: 8 })
         Blank()
@@ -830,7 +837,7 @@ export struct BrewTab {
           .layoutWeight(1).height(36).fontSize(13)
           .enabled(!this.importBusy)
           .onClick(() => this.handleLoadOnlineShots())
-        Button('从备份文件导入')
+        Button('备份文件导入')
           .softBtn(this.t().soft, this.t().ink, this.t().line)
           .layoutWeight(1).height(36).fontSize(13)
           .enabled(!this.importBusy)
@@ -843,7 +850,7 @@ export struct BrewTab {
           Row() {
             Text('选择机内历史 .bin（最新在前）').tinyText(this.t().muted)
             Blank()
-            Text('收起').fontSize(11.5).fontColor(this.t().faint)
+            Text('收起').fontSize(12).fontColor(this.t().faint)
               .onClick(() => { this.onlineShotFiles = []; })
           }.width('100%')
           Flex({ wrap: FlexWrap.Wrap }) {
@@ -851,7 +858,7 @@ export struct BrewTab {
               Text(item.pf !== undefined || item.dur !== undefined
                 ? `#${item.no !== undefined ? item.no : item.f.replace('.bin', '')} ${item.pf ? dispProfileName(item.pf, this.profileAliases) : ''}${item.dur !== undefined && item.dur > 0 ? ` · ${item.dur}s` : ''}${item.w !== undefined && item.w > 0 ? ` · ${item.w.toFixed(1)}g` : ''}`
                 : `${item.f} (${(item.sz / 1024).toFixed(1)}K)`)
-                .fontSize(11.5).fontColor(this.t().brand)
+                .fontSize(12).fontColor(this.t().brand)
                 .padding({ left: 9, right: 9, top: 5, bottom: 5 })
                 .margin({ right: 6, bottom: 6 })
                 .backgroundColor(this.t().field)
@@ -868,13 +875,13 @@ export struct BrewTab {
           Row() {
             Text('选择备份中的一条萃取曲线').tinyText(this.t().muted)
             Blank()
-            Text('收起').fontSize(11.5).fontColor(this.t().faint)
+            Text('收起').fontSize(12).fontColor(this.t().faint)
               .onClick(() => { this.backupShotOptions = []; })
           }.width('100%')
           ForEach(this.backupShotOptions, (opt: BackupShotOption, idx: number) => {
             Row() {
               Column() {
-                Text(opt.title).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().ink).maxLines(1)
+                Text(opt.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.t().ink).maxLines(1)
                 Text(opt.subtitle).tinyText(this.t().muted)
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
               Text('选用').fontSize(12).fontColor(this.t().brand).padding({ left: 8 })
@@ -987,6 +994,7 @@ export struct BrewTab {
 
       Row({ space: 6 }) {
         TextInput({ text: this.newTag, placeholder: '自定义风味词，如：白桃、话梅' })
+          .placeholderFont({ size: 13 })
           .layoutWeight(1).height(36).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
           .backgroundColor(this.t().field).borderRadius(7)
           .onChange((v: string) => { this.newTag = v; })
@@ -1018,7 +1026,7 @@ export struct BrewTab {
       if (this.sensoryOpen) {
         ForEach(SENS, (s: SensorDef) => {
           Row() {
-            Text(s.label).fontSize(12.5).fontColor(this.t().ink).width(56)
+            Text(s.label).fontSize(13).fontColor(this.t().ink).width(56)
             ForEach([1, 2, 3, 4, 5], (n: number) => {
               Text(`${n}`)
                 .fontSize(12)
@@ -1061,8 +1069,8 @@ export struct BrewTab {
       if (this.tasterOpen) {
         ForEach(this.tasters, (t: Taster, i: number) => {
           Row() {
-            Text(`${t.who}：`).fontSize(12.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
-            Text(t.text).fontSize(12.5).fontColor(this.t().muted).layoutWeight(1).maxLines(3)
+            Text(`${t.who}：`).fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+            Text(t.text).fontSize(13).fontColor(this.t().muted).layoutWeight(1).maxLines(3)
             Text('×').fontSize(16).fontColor(this.t().danger).padding(6)
               .onClick(() => {
                 this.tasters = this.tasters.filter((x: Taster, j: number): boolean => j !== i);
@@ -1072,6 +1080,7 @@ export struct BrewTab {
         }, (t: Taster, i: number) => `${i}-${t.who}`)
         Row({ space: 6 }) {
           TextInput({ text: this.tWho, placeholder: '谁品鉴（如：家人）' })
+            .placeholderFont({ size: 13 })
             .layoutWeight(1).height(36).fontSize(13).fontColor(this.t().ink).placeholderColor(this.t().faint)
             .backgroundColor(this.t().field).borderRadius(7)
             .onChange((v: string) => { this.tWho = v; })
@@ -1094,7 +1103,26 @@ export struct BrewTab {
   @Builder
   beanCard() {
     Column() {
-      this.cardTitle('这一杯用哪支豆', (this.grinderName || '磨豆机').split(' · ')[0])
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('这一杯用哪支豆').fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text((this.grinderName || '磨豆机').split(' · ')[0])
+            .fontSize(11).fontColor(this.t().faint)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start).layoutWeight(1)
+
+        if (this.beansCount > 0 && this.hasCurrentBean) {
+          Text('更换 ▾')
+            .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+            .backgroundColor(this.t().soft)
+            .borderRadius(8)
+            .border({ width: 1, color: this.t().line, radius: 8 })
+            .height(30).padding({ left: 10, right: 10 }).textAlign(TextAlign.Center)
+            .onClick(() => this.onOpenBeanPicker())
+        }
+      }
+      .width('100%').alignItems(VerticalAlign.Top).margin({ bottom: 9 })
       if (this.beansCount === 0 || !this.hasCurrentBean) {
         Text('还没有咖啡豆档案').fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
         Text('请到「豆仓」页新建一支，再回来记录')
@@ -1107,34 +1135,28 @@ export struct BrewTab {
         Row() {
           if (this.currentBeanImg !== '') {
             Image(this.currentBeanImg)
-              .width(46).height(46).borderRadius(7).objectFit(ImageFit.Cover)
+              .width(46).height(46).borderRadius(9).objectFit(ImageFit.Cover)
               .margin({ right: 10 })
           }
           Column() {
             Text(this.currentBeanName)
-              .fontSize(15.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+              .fontSize(14.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(`${this.currentBeanRoast} · 烘焙 ${this.currentBeanRoastDate} · 本机 ${this.currentBeanShotCount} 杯`)
+            Text(`${this.currentBeanRoast} · ${this.currentBeanRoastDate} · 本机 ${this.currentBeanShotCount} 杯`)
               .tinyText(this.t().faint).margin({ top: 2 })
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             if (this.currentBeanDefaultProfile !== '') {
               Text(`默认方案：${dispProfileName(this.currentBeanDefaultProfile, this.profileAliases)}`)
                 .fontSize(11).fontColor(this.t().brand)
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                 .backgroundColor(this.t().soft)
                 .border({ width: 1, color: this.t().line })
-                .borderRadius(9)
+                .borderRadius(8)
                 .margin({ top: 4 })
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }
           .alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Text('更换 ▾')
-            .fontSize(12.5).fontColor(this.t().brand)
-            .backgroundColor(this.t().soft)
-            .borderRadius(8)
-            .border({ width: 1, color: this.t().line })
-            .height(34).padding({ left: 12, right: 12 }).textAlign(TextAlign.Center)
-            .onClick(() => this.onOpenBeanPicker())
         }
         .width('100%')
 
@@ -1144,19 +1166,14 @@ export struct BrewTab {
           customMin: this.currentBeanRestMin,
           customMax: this.currentBeanRestMax,
           customTip: this.currentBeanRestTip,
-          themeName: this.themeName
+          themeName: this.themeName,
+          actionLabel: '+ 新建豆',
+          onActionClick: () => this.onOpenNewBean()
         })
-
-        Row() {
-          Text('点「更换」搜索或筛选；买了新豆？').tinyText(this.t().muted)
-          Text('＋ 新建咖啡豆')
-            .fontSize(11.5).fontColor(this.t().brand)
-            .onClick(() => this.onOpenNewBean())
-        }
-        .width('100%').margin({ top: 8 })
       }
     }
     .cardBox(this.t().card, this.t().line)
+    .constraintSize(this.isWide && !this.paramsOpen ? { minHeight: 182 } : {})
   }
 
   private resetToBaseline(): void {
@@ -1174,20 +1191,40 @@ export struct BrewTab {
 
   @Builder
   quickResetRow() {
-    Row({ space: 8 }) {
-      Button('↺ 回到本豆基线')
-        .softBtn(this.t().soft, this.t().brand, this.t().line)
-        .layoutWeight(1)
-        .onClick(() => this.resetToBaseline())
-      Button('↶ 带入同豆上一杯')
-        .softBtn(this.t().soft, this.t().brand, this.t().line)
-        .layoutWeight(1)
-        .onClick(() => {
-          this.syncedFromMachine = false;
-          this.fillFromLast();
-        })
+    if (this.isWide) {
+      Row({ space: 16 }) {
+        Text('↺ 回到本豆基线')
+          .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+          .padding({ top: 4, bottom: 4 })
+          .onClick(() => this.resetToBaseline())
+        Text('↶ 带入同豆上一杯')
+          .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+          .padding({ top: 4, bottom: 4 })
+          .onClick(() => {
+            this.syncedFromMachine = false;
+            this.fillFromLast();
+          })
+        Blank()
+      }
+      .width('100%').padding({ left: 6, right: 6 }).margin({ bottom: 8 })
+    } else {
+      Row({ space: 8 }) {
+        Button('↺ 回到本豆基线')
+          .softBtn(this.t().soft, this.t().brand, this.t().line)
+          .fontSize(12.5).padding({ left: 6, right: 6 })
+          .layoutWeight(1)
+          .onClick(() => this.resetToBaseline())
+        Button('↶ 带入上一杯')
+          .softBtn(this.t().soft, this.t().brand, this.t().line)
+          .fontSize(12.5).padding({ left: 6, right: 6 })
+          .layoutWeight(1)
+          .onClick(() => {
+            this.syncedFromMachine = false;
+            this.fillFromLast();
+          })
+      }
+      .width('100%').margin({ bottom: 10 })
     }
-    .width('100%').margin({ bottom: 10 })
   }
 
   @Builder
@@ -1245,9 +1282,44 @@ export struct BrewTab {
 
   @Builder
   basicParamsCard() {
-    Column() {
-      this.cardTitle('基础参数', this.syncedFromMachine ? '已自动填充机内方案' : '连机后自动填充')
-      Row({ space: 8 }) {
+    if (!this.paramsOpen) {
+      Column({ space: 5 }) {
+        Row({ space: 6 }) {
+          Text('基础参数').fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Text(this.syncedFromMachine ? '已同步机内' : '本豆基线')
+            .fontSize(10.5)
+            .fontColor(this.syncedFromMachine ? this.t().ok : this.t().brand)
+            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            .backgroundColor(this.syncedFromMachine ? this.t().okbg : this.t().soft)
+            .borderRadius(8)
+          Blank()
+          Text('▸ 展开修改').fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+        }
+        .width('100%')
+
+        Text(`${this.fDose || '—'}g · 磨${this.fGrind || '—'} · ${this.fTemp || '—'}℃ · ${this.fYield || '—'}g · ${this.fTime || '—'}s · ${derive(this.fDose, this.fYield, this.fTime).ratio}`)
+          .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+
+        Text(`方案：${this.fCurve !== '' ? dispProfileName(this.fCurve, this.profileAliases) : this.fMode} · 预浸 ${preShort(encodePre(this.fPreMode, this.fPreVal, this.fPreBar, this.fPreFlow))}`)
+          .fontSize(11).fontColor(this.t().muted)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+      .cardBox(this.t().card, this.t().line)
+      .onClick(() => { this.paramsOpen = true; })
+    } else {
+      Column() {
+        Row() {
+          Text('基础参数').fontSize(13.5).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
+          Blank()
+          Text(this.syncedFromMachine ? '已同步机内 · ▾ 收起' : '▾ 收起')
+            .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+        }
+        .width('100%').margin({ bottom: 9 })
+        .onClick(() => { this.paramsOpen = false; })
+        Row({ space: 8 }) {
         Column() {
           Text('粉量 g').tinyText(this.t().muted).margin({ bottom: 3 })
           TextInput({ text: this.fDose })
@@ -1277,7 +1349,7 @@ export struct BrewTab {
             .fontSize(13).fontWeight(FontWeight.Bold).fontColor(this.t().ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           Text(this.syncedFromMachine ? '已同步机内方案' : '本豆基线')
-            .fontSize(10.5)
+            .fontSize(11)
             .fontColor(this.syncedFromMachine ? this.t().ok : this.t().muted)
             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
             .backgroundColor(this.syncedFromMachine ? this.t().okbg : this.t().chip)
@@ -1402,6 +1474,7 @@ export struct BrewTab {
               Text(this.fPreMode === '流量' ? '水量 ml（0–30）' : '时间 s（0–30）')
                 .tinyText(this.t().muted).margin({ bottom: 3 })
               TextInput({ text: this.fPreVal, placeholder: '0–30' })
+                .placeholderFont({ size: 13 })
                 .type(InputType.NUMBER_DECIMAL)
                 .height(36).width(96).fontSize(14).fontColor(this.t().ink)
                 .backgroundColor(this.t().field).borderRadius(7)
@@ -1410,7 +1483,7 @@ export struct BrewTab {
             }
             .alignItems(HorizontalAlign.Start)
           } else {
-            Text('不预浸').fontSize(12.5).fontColor(this.t().faint).margin({ top: 16 })
+            Text('不预浸').fontSize(13).fontColor(this.t().faint).margin({ top: 16 })
           }
         }
         .width('100%').margin({ top: 8 })
@@ -1441,8 +1514,9 @@ export struct BrewTab {
         Text('连机萃取后会自动回填水温、液重、时长、预浸与方案；手动修改仅用于覆写。')
           .tinyText(this.t().faint).margin({ top: 8 })
       }
+      }
+      .cardBox(this.t().card, this.t().line)
     }
-    .cardBox(this.t().card, this.t().line)
   }
 
   /** 展开态表单行：左侧标签、右侧数值，底部细线（跟随当前主题）。 */
@@ -1480,7 +1554,7 @@ export struct BrewTab {
   @Builder
   darkChip(label: string, on: boolean, cb: () => void) {
     Text(label)
-      .fontSize(12.5)
+      .fontSize(13)
       .fontColor(on ? this.t().onBrand : this.t().ink)
       .backgroundColor(on ? this.t().brand : this.t().field)
       .padding({ left: 12, right: 12, top: 6, bottom: 6 })
@@ -1544,10 +1618,10 @@ export struct BrewTab {
 
       Row({ space: 18 }) {
         Text('↺ 回到本豆基线')
-          .fontSize(12.5).fontColor(this.t().brand)
+          .fontSize(13).fontColor(this.t().brand)
           .onClick(() => this.resetToBaseline())
         Text('↶ 带入同豆上一杯')
-          .fontSize(12.5).fontColor(this.t().brand)
+          .fontSize(13).fontColor(this.t().brand)
           .onClick(() => {
             this.syncedFromMachine = false;
             this.fillFromLast();
@@ -1628,7 +1702,7 @@ export struct BrewTab {
       Text(this.syncedFromMachine
         ? '本次已按机内方案自动回填，可直接保存。'
         : '连机萃取后自动回填水温、液重、时长与方案；也可手动覆写。')
-        .fontSize(11.5).fontColor(this.t().faint).margin({ top: 10, bottom: 10 })
+        .fontSize(12).fontColor(this.t().faint).margin({ top: 10, bottom: 10 })
     }
     .width('100%')
     .padding({ left: this.roomCompact() ? 20 : 28, right: this.roomCompact() ? 20 : 28, top: 18, bottom: 16 })
@@ -1639,8 +1713,9 @@ export struct BrewTab {
   wideSaveFooter() {
     Column() {
       Button(this.editingId !== '' ? '保存这杯的修改' : '保存这一杯')
+        .type(ButtonType.Normal)
         .width('100%').height(46).fontSize(15).fontWeight(FontWeight.Bold)
-        .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(14)
+        .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(10)
         .onClick(() => this.handleSave(false))
 
       if (this.justSaved) {
@@ -1665,25 +1740,141 @@ export struct BrewTab {
   }
 
   @Builder
+  legacyInfoPanel() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('预浸压力 bar').tinyText(this.t().muted)
+          TextInput({ text: this.fPreBar, placeholder: '选填' })
+            .placeholderFont({ size: 13 })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(40).fontSize(13).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(9)
+            .onChange((v: string) => { this.fPreBar = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Column({ space: 2 }) {
+          Text('预浸流速 ml/s').tinyText(this.t().muted)
+          TextInput({ text: this.fPreFlow, placeholder: '选填' })
+            .placeholderFont({ size: 13 })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(40).fontSize(13).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(9)
+            .onChange((v: string) => { this.fPreFlow = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%')
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('建压速度').tinyText(this.t().muted)
+          Select(['低', '中', '高'].map((x: string): SelectOption => { return { value: x }; }))
+            .selected(Math.max(0, ['低', '中', '高'].indexOf(this.fRamp)))
+            .value(this.fRamp)
+            .height(40).font({ size: 13 }).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(9)
+            .onSelect((i: number) => { this.fRamp = ['低', '中', '高'][i]; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Column({ space: 2 }) {
+          Text('磨豆机转速 RPM').tinyText(this.t().muted)
+          TextInput({ text: this.fRpm, placeholder: '选填' })
+            .placeholderFont({ size: 13 })
+            .type(InputType.NUMBER_DECIMAL)
+            .height(40).fontSize(13).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(9)
+            .onChange((v: string) => { this.fRpm = v; })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%')
+      Column({ space: 2 }) {
+        Text('研磨度备注').tinyText(this.t().muted)
+        TextInput({ text: this.fGrindNote, placeholder: '如 DF64 刻度 22' })
+          .placeholderFont({ size: 13 })
+          .height(40).fontSize(13).fontColor(this.t().ink)
+          .backgroundColor(this.t().field).borderRadius(9)
+          .onChange((v: string) => { this.fGrindNote = v; })
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      if (modeKind(this.presetId, this.fMode) === 'presetCurve') {
+        Column({ space: 2 }) {
+          Text('机器内置曲线名称').tinyText(this.t().muted)
+          TextInput({ text: this.fCurve, placeholder: '如：经典浓缩' })
+            .placeholderFont({ size: 13 })
+            .height(40).fontSize(13).fontColor(this.t().ink)
+            .backgroundColor(this.t().field).borderRadius(9)
+            .onChange((v: string) => { this.fCurve = v; })
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+      Column({ space: 2 }) {
+        Text('其它备注（手动过程 / 水质 / 粉饼等）').tinyText(this.t().muted)
+        TextArea({ text: this.fMisc, placeholder: '例：纯净水；WDT 布粉均匀' })
+          .height(64).fontSize(13).fontColor(this.t().ink)
+          .backgroundColor(this.t().field).borderRadius(10)
+          .onChange((v: string) => { this.fMisc = v; })
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
+    .width('100%').padding(12)
+    .backgroundColor(this.t().card).borderRadius(14)
+    .border({ width: 1, color: this.t().line })
+    .margin({ bottom: 10 })
+  }
+
+  @Builder
   bottomActionsSection() {
-    Button(this.tasteOpen ? '▾ 收起风味与品鉴' : this.tasteSummaryLabel())
-      .softBtn(this.t().soft, this.t().brand, this.t().line)
-      .width('100%').margin({ bottom: 10 })
-      .onClick(() => { this.tasteOpen = !this.tasteOpen; })
+    Row({ space: this.isWide ? 12 : 8 }) {
+      Button(this.tasteOpen ? '▾ 收起风味与品鉴' : '▸ 风味与品鉴')
+        .softBtn(this.tasteOpen ? this.t().soft : this.t().card, this.t().brand, this.t().line)
+        .fontSize(12.5).padding({ left: 8, right: 8 })
+        .width(this.isWide ? '46%' : undefined)
+        .layoutWeight(this.isWide ? 0 : 1)
+        .onClick(() => { this.tasteOpen = !this.tasteOpen; })
+      Button(this.moreInfoOpen ? '▾ 收起更多信息' : '▸ 更多信息')
+        .softBtn(this.moreInfoOpen ? this.t().soft : this.t().card, this.t().muted, this.t().line)
+        .fontSize(12.5).padding({ left: 8, right: 8 })
+        .layoutWeight(1)
+        .onClick(() => { this.moreInfoOpen = !this.moreInfoOpen; })
+    }
+    .width('100%').margin({ bottom: 10 })
 
     if (this.tasteOpen) {
       this.tasteCard()
     }
+    if (this.moreInfoOpen) {
+      this.legacyInfoPanel()
+    }
 
-    Button(this.editingId !== '' ? '保存这杯的修改' : '保存这一杯')
-      .width('100%').height(46).fontSize(15).fontWeight(FontWeight.Bold)
-      .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(23)
-      .onClick(() => this.handleSave(false))
+    if (this.isWide) {
+      Row({ space: 16 }) {
+        Row({ space: 16 }) {
+          Text('↺ 回到本豆基线')
+            .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+            .padding({ top: 6, bottom: 6 })
+            .onClick(() => this.resetToBaseline())
+          Text('↶ 带入同豆上一杯')
+            .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.t().brand)
+            .padding({ top: 6, bottom: 6 })
+            .onClick(() => {
+              this.syncedFromMachine = false;
+              this.fillFromLast();
+            })
+        }
+        Blank()
+        Button(this.editingId !== '' ? '保存这杯的修改' : '保存这一杯')
+          .type(ButtonType.Normal)
+          .width(220).height(44).fontSize(15).fontWeight(FontWeight.Bold)
+          .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(12)
+          .onClick(() => this.handleSave(false))
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    } else {
+      Button(this.editingId !== '' ? '保存这杯的修改' : '保存这一杯')
+        .type(ButtonType.Normal)
+        .width('100%').height(44).fontSize(15).fontWeight(FontWeight.Bold)
+        .fontColor(this.t().onBrand).backgroundColor(this.t().brand).borderRadius(12)
+        .onClick(() => this.handleSave(false))
+    }
 
     if (this.justSaved) {
       Button('↻ 再记一杯')
+        .type(ButtonType.Normal)
         .width('100%').height(42).fontSize(14)
-        .fontColor(this.t().ok).backgroundColor(this.t().okbg).borderRadius(21)
+        .fontColor(this.t().ok).backgroundColor(this.t().okbg).borderRadius(12)
         .margin({ top: 8 })
         .onClick(() => {
           this.loadCurrentBeanBaseline();
@@ -1720,6 +1911,7 @@ export struct BrewTab {
                 this.capturedCurveCard()
 
                 Button(this.editingId !== '' ? '打开编辑这杯' : '手动微调 / 补记一杯')
+                  .type(ButtonType.Normal)
                   .width('100%').height(38).fontSize(13).fontWeight(FontWeight.Medium)
                   .fontColor(this.t().brand).backgroundColor(this.t().soft)
                   .border({ width: 1, color: this.t().line }).borderRadius(12)
@@ -1735,26 +1927,26 @@ export struct BrewTab {
             .constraintSize({ maxWidth: 1180 })
             .alignItems(HorizontalAlign.Center)
           } else if (this.isWide) {
-            // 中等宽度（600–840vp）：保持原双栏，避免左栏挤压表单
+            // Mate X7 内屏竖持（~681vp 内容区）：顶部环形仪表盘+曲线；中部左 46% 豆卡与右 54% 补录+折叠参数底边齐平；底部通栏风味/更多 + 左重置右保存对齐底栏
             this.machineLiveSection()
-            Row({ space: 14 }) {
+            Row({ space: 12 }) {
               Column() {
                 this.beanCard()
-                this.quickResetRow()
-                this.capturedCurveCard()
               }
-              .width('39%')
+              .width('46%')
               .alignItems(HorizontalAlign.Start)
 
               Column() {
+                this.capturedCurveCard()
                 this.basicParamsCard()
-                this.bottomActionsSection()
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
             .alignItems(VerticalAlign.Top)
+
+            this.bottomActionsSection()
           } else {
             this.beanCard()
             this.machineLiveSection()

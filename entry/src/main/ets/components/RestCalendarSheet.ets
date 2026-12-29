@@ -2,11 +2,12 @@
  * 咖啡豆最佳赏味期日历、自定义养豆周期规则（烘焙度/烘焙商）与系统到点推送提醒弹窗。
  */
 import { common } from '@kit.AbilityKit';
+import { recordRecentError } from '../data/ErrorCenter';
 import { Bean, BEAN_COLORS, RestRuleItem, ROASTS, Theme, themeOf } from '../model/Model';
 import { addDaysIso, daysSince, effectiveRestWindow, restWindow, RestWindow, todayIso } from '../model/Logic';
 import {
   canScheduleBeanReminder, cancelBeanPeakReminder, loadReminderMap, loadRestRules,
-  openReminderPermissionSettings, ReminderOutcome, saveRestRules, scheduleBeanPeakReminder
+  nextReminderTargetIso, openReminderPermissionSettings, ReminderOutcome, saveRestRules, scheduleBeanPeakReminder
 } from '../data/RestRuleStore';
 
 interface BeanPeakSpan {
@@ -182,6 +183,16 @@ export struct RestCalendarSheet {
     return canScheduleBeanReminder(bean, this.rules);
   }
 
+  private reminderDateText(bean: Bean): string {
+    const iso: string = nextReminderTargetIso(bean, this.rules);
+    return iso !== '' ? `${iso} 09:00` : '';
+  }
+
+  private reminderKindText(beanId: string): string {
+    const rid: number | undefined = this.reminderMap[beanId];
+    return rid !== undefined && rid < 0 ? '系统日历' : '系统提醒';
+  }
+
   private async toggleReminder(bean: Bean): Promise<void> {
     const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (!ctx) {
@@ -200,6 +211,7 @@ export struct RestCalendarSheet {
       this.onToast(res.message);
       return;
     }
+    recordRecentError(ctx, '提醒', res.message);
     const needSettings: boolean = res.message.indexOf('权限') >= 0 || res.message.indexOf('通知') >= 0 ||
       res.message.indexOf('代理提醒') >= 0;
     if (needSettings) {
@@ -213,7 +225,7 @@ export struct RestCalendarSheet {
           action: () => {
             openReminderPermissionSettings(ctx).then((ok: boolean) => {
               if (!ok) {
-                this.onToast('无法打开系统设置，请手动到 系统设置 > 应用 > 萃志 开启权限');
+                this.onToast('无法打开系统设置，请手动到 系统设置 > 应用 > 豆迹 开启权限');
               }
             });
           }
@@ -432,21 +444,27 @@ export struct RestCalendarSheet {
                 Text(`${this.statusBadge(sp)} · ${sp.startIso.slice(5)}~${sp.endIso.slice(5)}`)
                   .fontSize(11).fontColor(this.t().muted)
                 Text(sp.win.tip).fontSize(10.5).fontColor(this.t().faint)
+                if (this.hasReminder(sp.bean.id) && this.reminderDateText(sp.bean) !== '') {
+                  Text(`已设提醒：${this.reminderDateText(sp.bean)}（${this.reminderKindText(sp.bean.id)}）`)
+                    .fontSize(10.5).fontColor(this.t().ok)
+                }
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
 
               if (this.hasReminder(sp.bean.id)) {
                 Button('已设提醒')
+                  .type(ButtonType.Normal)
                   .height(36).fontSize(13)
                   .fontColor(this.t().ok)
                   .backgroundColor(this.t().okbg)
-                  .borderRadius(18)
+                  .borderRadius(10)
                   .onClick(() => this.toggleReminder(sp.bean))
               } else if (this.canRemind(sp.bean)) {
                 Button('设提醒')
+                  .type(ButtonType.Normal)
                   .height(36).fontSize(13)
                   .fontColor(this.t().onBrand)
                   .backgroundColor(this.t().brand)
-                  .borderRadius(18)
+                  .borderRadius(10)
                   .onClick(() => this.toggleReminder(sp.bean))
               } else {
                 Text('已过赏味期').fontSize(11).fontColor(this.t().faint)
@@ -558,8 +576,9 @@ export struct RestCalendarSheet {
           Text(`${this.newBrandMin}~${this.newBrandMax}天`)
             .fontSize(12).fontColor(this.t().brand)
           Button('保存')
-            .height(32).fontSize(12).fontColor(this.t().onBrand)
-            .backgroundColor(this.t().brand).borderRadius(14)
+            .type(ButtonType.Normal)
+            .height(36).fontSize(12).fontColor(this.t().onBrand)
+            .backgroundColor(this.t().brand).borderRadius(10)
             .onClick(() => {
               const br: string = this.newBrandName.trim();
               if (br === '') {

@@ -19,7 +19,7 @@ const PREF_NAME: string = 'cuizhi_rest_rules';
 const KEY_RULES: string = 'rules_json';
 const KEY_REMINDERS: string = 'reminders_json';
 const CAL_ACCOUNT_NAME: string = 'cuizhi_reminders';
-const CAL_DISPLAY_NAME: string = '萃志赏味提醒';
+const CAL_DISPLAY_NAME: string = '豆迹赏味提醒';
 
 export interface ReminderOutcome {
   ok: boolean;
@@ -177,6 +177,28 @@ async function saveReminderMap(ctx: common.UIAbilityContext, map: Record<string,
   }
 }
 
+/** 计算该豆下一次提醒的日期（YYYY-MM-DD）：入适饮期当天或截止前 2 天；无可用时间返回空串。 */
+export function nextReminderTargetIso(bean: Bean, rules: Record<string, RestRuleItem>): string {
+  if (!bean.roastDate || bean.roastDate.length < 10) {
+    return '';
+  }
+  const w = effectiveRestWindow(bean, rules);
+  const peakStart: string = addDaysIso(bean.roastDate, w.min);
+  const peakEnd: string = addDaysIso(bean.roastDate, w.max);
+  if (peakStart === '' || peakEnd === '') {
+    return '';
+  }
+  const nowMs: number = Date.now();
+  if (new Date(`${peakStart}T09:00:00`).getTime() > nowMs) {
+    return peakStart;
+  }
+  const warnIso: string = addDaysIso(peakEnd, -2);
+  if (new Date(`${warnIso}T09:00:00`).getTime() > nowMs) {
+    return warnIso;
+  }
+  return '';
+}
+
 /** 该豆是否还有可预约的提醒时间点（未进入适饮期，或仍在截止前 2 天之外）。 */
 export function canScheduleBeanReminder(bean: Bean, rules: Record<string, RestRuleItem>): boolean {
   if (!bean.roastDate || bean.roastDate.length < 10) {
@@ -217,7 +239,7 @@ function reminderErrorText(e: BusinessError): string {
     return '系统未授予「代理提醒」权限：需在 AppGallery Connect 申请代理提醒开放能力并重新生成签名 Profile';
   }
   if (e.code === 1700001) {
-    return '系统通知未开启，请到系统设置中允许「萃志」发送通知后重试';
+    return '系统通知未开启，请到系统设置中允许「豆迹」发送通知后重试';
   }
   if (e.code === 1700002) {
     return '系统提醒数量已达上限，请取消不用的提醒后重试';
@@ -272,7 +294,7 @@ async function ensureCalendarPermissions(ctx: common.UIAbilityContext, interacti
 
 /**
  * 代理提醒在手机/平板需 AGC 开放能力申请，普通应用调用会返回 1700002（配额为 0）。
- * 因此失败时回退到系统日历日程提醒（Calendar Kit），在「萃志赏味提醒」本地日历账户下建 09:00 日程。
+ * 因此失败时回退到系统日历日程提醒（Calendar Kit），在「豆迹赏味提醒」本地日历账户下建 09:00 日程。
  */
 async function createCalendarReminder(
   ctx: common.UIAbilityContext,
@@ -287,7 +309,7 @@ async function createCalendarReminder(
       ok: false,
       eventId: -1,
       message: interactive
-        ? '未授予日历读写权限：请到 系统设置 > 应用 > 萃志 > 权限 开启日历权限后重试'
+        ? '未授予日历读写权限：请到 系统设置 > 应用 > 豆迹 > 权限 开启日历权限后重试'
         : '日历权限未开启，提醒未重排'
     };
   }
@@ -321,7 +343,7 @@ async function createCalendarReminder(
       reminderTime: [0]
     };
     const eventId: number = await cal.addEvent(event);
-    return { ok: true, eventId: eventId, message: `已在系统日历「萃志赏味提醒」创建提醒：${targetIso} 09:00` };
+    return { ok: true, eventId: eventId, message: `已在系统日历「豆迹赏味提醒」创建提醒：${targetIso} 09:00` };
   } catch (e) {
     const be = e as BusinessError;
     hilog.warn(DOMAIN, TAG, 'createCalendarReminder failed code=%{public}d msg=%{public}s', be.code, be.message);

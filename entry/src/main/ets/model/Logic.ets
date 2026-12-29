@@ -1156,7 +1156,7 @@ export function buildShotShareText(shot: Shot, bean: Bean | null, aliases?: Reco
   const title: string = bean !== null ? bean.name : (shot.machineShotFile || '未关联豆卡');
   const prof: string = shotProfileLabel(shot, aliases);
   const d: Derived = derive(shot.dose, shot.yield, shot.time);
-  lines.push(`【萃志萃取记录】${title}`);
+  lines.push(`【豆迹萃取记录】${title}`);
   const meta: string[] = [iso(new Date(shot.createdAt))];
   if (prof !== '') {
     meta.push(`方案:${prof}`);
@@ -1830,17 +1830,19 @@ export function buildDocAnalytics(doc: AppDoc, nowMs: number = Date.now()): DocA
     totalDose += doseG;
     totalStar += r.star || 0;
 
-    let allRow: BeanUsageRow | undefined = allUsageMap.get(bid);
-    if (allRow === undefined) {
-      const bObj: Bean | undefined = beanMap.get(bid);
-      allRow = { id: bid, name: bObj !== undefined ? bObj.name : '已删除豆子', g: 0, n: 0, pct: 0, sub: '' };
-      allUsageMap.set(bid, allRow);
+    const bObj: Bean | undefined = beanMap.get(bid);
+    if (bObj !== undefined) {
+      let allRow: BeanUsageRow | undefined = allUsageMap.get(bid);
+      if (allRow === undefined) {
+        allRow = { id: bid, name: bObj.name, g: 0, n: 0, pct: 0, sub: '' };
+        allUsageMap.set(bid, allRow);
+      }
+      allRow.g += doseG;
+      allRow.n += 1;
     }
-    allRow.g += doseG;
-    allRow.n += 1;
 
     const ct: number = new Date(r.createdAt).getTime();
-    if (ct >= weekFrom) {
+    if (ct >= weekFrom && bObj !== undefined) {
       weekShotsCount++;
       weekUsageG += doseG;
       let dayIdx: number = Math.floor((ct - weekFrom) / 86400000);
@@ -1853,8 +1855,7 @@ export function buildDocAnalytics(doc: AppDoc, nowMs: number = Date.now()): DocA
 
       let wRow: BeanUsageRow | undefined = weekUsageMap.get(bid);
       if (wRow === undefined) {
-        const bObj: Bean | undefined = beanMap.get(bid);
-        wRow = { id: bid, name: bObj !== undefined ? bObj.name : '已删除豆子', g: 0, n: 0, pct: 0, sub: '' };
+        wRow = { id: bid, name: bObj.name, g: 0, n: 0, pct: 0, sub: '' };
         weekUsageMap.set(bid, wRow);
       }
       wRow.g += doseG;
@@ -2828,6 +2829,16 @@ export function buildAiBrewPrompt(bean: Bean | null, shot: Shot, sameBeanShots: 
   lines.push(`- 设备：${shot.machine.espresso || '未知咖啡机'} + ${shot.machine.grinder || '未知磨豆机'}`);
   lines.push(`- 粉量/液重/时长：${shot.dose || '—'} g → ${shot.yield || '—'} g（粉液比 ${d.ratio}），用时 ${shot.time || '—'} s（均流 ${d.flow}）`);
   lines.push(`- 研磨度：${shot.grind || '—'} ｜ 水温：${shot.temp || '—'} ℃ ｜ 预浸：${preShort(shot.pre)} ｜ 模式：${shot.mode}（${segBrief(shotRow(shot))}）`);
+  const profLabel: string = shot.curve || (shot.screenProfile ? shot.screenProfile.mode : '');
+  if (profLabel !== '' || (shot.segs && shot.segs.length > 0)) {
+    const segPart: string = (shot.segs && shot.segs.length > 0)
+      ? shot.segs.map((sg: Seg): string => {
+          const val: string = shot.segKind === 'flow' ? `${sg.flow || sg.p}ml/s` : `${sg.p || sg.flow}bar`;
+          return `${val}/${sg.until || ''}${sg.trig === 'weight' ? 'g' : 's'}`;
+        }).join(' → ')
+      : '';
+    lines.push(`- 本杯机内执行方案：${profLabel || '—'}${segPart !== '' ? `（设定分段：${segPart}）` : ''}`);
+  }
 
   if (shot.screenProfile !== undefined && shot.screenProfile.samples.length >= 2) {
     const sp: ScreenProfile = shot.screenProfile;
@@ -2844,7 +2855,8 @@ export function buildAiBrewPrompt(bean: Bean | null, shot: Shot, sameBeanShots: 
       summary.push(`液重 ${sp.weightMax.toFixed(1)} g`);
     }
     if (cs.firstDripSec >= 0) {
-      summary.push(`首滴时间 ${cs.firstDripSec.toFixed(1)} s`);
+      const effSec: number = Math.max(0, sp.duration - cs.firstDripSec);
+      summary.push(`首滴时间 ${cs.firstDripSec.toFixed(1)} s（有效出液 ${effSec.toFixed(1)} s）`);
     }
     if (cs.hasLiquidFlow) {
       summary.push(`平滑液流 峰 ${cs.peakLiquidFlow.toFixed(2)} / 均 ${cs.avgLiquidFlow.toFixed(2)} g/s`);
@@ -2907,9 +2919,10 @@ export function buildAiBrewPrompt(bean: Bean | null, shot: Shot, sameBeanShots: 
   }
 
   lines.push('');
-  lines.push('请按以下结构简明回复（控制在 250 字以内）：');
-  lines.push('1. 萃取状态诊断（是否过萃/欠萃/通道/养豆影响）；');
-  lines.push('2. 下一杯最优先的单一调整项（明确数值方向，例如研磨粗/细、水温或液重）；');
-  lines.push('3. 若仍不理想时的备选微调方案。');
+  lines.push('请按以下结构简明回复（控制在 400 字以内）：');
+  lines.push('1. 萃取状态诊断（结合机内设定分段、有效出液时长、液流、阻力与养豆期判断，勿把柔压方案的目标限压误判为建压不足）；');
+  lines.push('2. 下一杯最优先的单一调整项（明确数值方向，例如研磨粗/细、水温或液重，一次尽量只动一个核心变量）；');
+  lines.push('3. 若仍不理想时的备选微调方案；');
+  lines.push('4. 最后用 ```json 代码块附一版针对本豆与本杯曲线定制的 oliware-profile/1 方案（严禁照抄通用 9bar 模板；字段要求：format="oliware-profile/1"、name(简洁中文<=18字)、mode("pressure"或"flow")、temp_c(50..98)、target_weight_g(0..250)、preinf_sec(0..20)、steps(1~5段，每段含 target、seconds、ramp_sec、exit:"time"|"weight"|"pressure"|"flow"、可选 exit_val)）。');
   return lines.join('\n');
 }

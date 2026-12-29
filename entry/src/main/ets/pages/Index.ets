@@ -1,19 +1,22 @@
 /**
- * 「萃志」主页面协调器：
+ * 「豆迹」主页面协调器：
  * - 管理 AppDoc、Repo（图档分离存储、防抖落盘、ETag 同步、本地备份导入导出）与 O(N) DocAnalytics 预计算；
  * - 响应窄屏底部导航 / 宽屏侧栏导航切换；
  * - 使用原生 bindSheet 半模态承载选豆器、咖啡豆表单、设置面板与余量校准，动态联动系统状态栏主题色。
  */
 import { bundleManager, common } from '@kit.AbilityKit';
+import { display } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { syncSystemBarTheme } from '../entryability/EntryAbility';
-import { DEFAULT_SYNC_URL, Repo, SyncOutcome } from '../data/Repo';
+import { DEFAULT_SYNC_URL, Repo, ServerVersionOutcome, SyncOutcome } from '../data/Repo';
 import { loadAiApiKey, loadSyncToken, saveAiApiKey, saveSyncToken, SaveSecretResult } from '../data/SecretStore';
 import { cancelBeanPeakReminder, loadRestRules, syncScheduledReminders } from '../data/RestRuleStore';
+import { clearRecentErrors, formatRecentErrors, loadRecentErrors, recordRecentError, RecentError } from '../data/ErrorCenter';
 import {
   discoverOliwareMachine, DiscoveredMachine, exportOliwareMachineBackup,
-  fetchOliwareShotList, fetchOliwareShotProfile, OliwareShotFile, restoreOliwareProfiles
+  fetchOliwareShotList, fetchOliwareShotProfile, OliwareShotFile, restoreOliwareProfiles,
+  switchOliwareProfile
 } from '../data/OliwareClient';
 import {
   AppDoc, Bean, BeanBatch, BEAN_COLORS, COMMON_TASTE, DEFAULT_BASE, FLAVORS, newDoc,
@@ -32,6 +35,7 @@ import { BeansTab } from '../components/BeansTab';
 import { LogTab } from '../components/LogTab';
 import { BoardTab } from '../components/BoardTab';
 import { BeanFormSheet } from '../components/BeanFormSheet';
+import { ProfileEditorSheet } from '../components/ProfileEditorSheet';
 import { BeanPickerSheet } from '../components/BeanPickerSheet';
 import { SettingsSheet } from '../components/SettingsSheet';
 import { ShareCardOverlay } from '../components/ShareCardOverlay';
@@ -41,7 +45,7 @@ const AUTO_BACKFILL_LIMIT: number = 30;
 
 @Extend(Text)
 function tinyText(muted: string) {
-  .fontSize(11.5)
+  .fontSize(12)
   .fontColor(muted)
   .lineHeight(16)
 }
@@ -77,6 +81,11 @@ struct Index {
   @State beanFormInitial: BeanDraft = newBeanDraft(false);
   @State recentBeanColors: string[] = [];
   @State restRules: Record<string, RestRuleItem> = {};
+  @State mediaStatsText: string = '';
+  @State recentErrorsText: string = '';
+  @State serverVersionText: string = '';
+  @State aiProfileOpen: boolean = false;
+  @State aiProfilePrefillJson: string = '';
   @State settingsOpen: boolean = false;
   @State calibOpen: boolean = false;
   @State calibBeanId: string = '';
@@ -123,6 +132,7 @@ struct Index {
   private syncPending: boolean = false;
   private syncTokenDirty: boolean = false;
   private aiKeyDirty: boolean = false;
+  private foldCb: ((status: display.FoldStatus) => void) | null = null;
 
   aboutToAppear(): void {
     this.pageAlive = true;
@@ -179,6 +189,17 @@ struct Index {
     if (this.machineHost.trim() !== '') {
       this.scheduleAutoBackfillMachineShots(2200, false);
     }
+
+    try {
+      if (display.isFoldable()) {
+        this.foldCb = (_status: display.FoldStatus) => {
+          AppStorage.setOrCreate('foldRev', (AppStorage.get<number>('foldRev') || 0) + 1);
+        };
+        display.on('foldStatusChange', this.foldCb);
+      }
+    } catch (_e) {
+      this.foldCb = null;
+    }
   }
 
   onPageShow(): void {
@@ -205,6 +226,14 @@ struct Index {
     if (this.autoBackfillTimer !== -1) {
       clearTimeout(this.autoBackfillTimer);
       this.autoBackfillTimer = -1;
+    }
+    if (this.foldCb !== null) {
+      try {
+        display.off('foldStatusChange', this.foldCb);
+      } catch (_e) {
+        // ignore
+      }
+      this.foldCb = null;
     }
   }
 
@@ -392,14 +421,18 @@ struct Index {
     if (msg === '') {
       return;
     }
-    this.toastMsg = msg;
-    if (this.toastTimer !== -1) {
-      clearTimeout(this.toastTimer);
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2200 });
+    } catch (_e) {
+      this.toastMsg = msg;
+      if (this.toastTimer !== -1) {
+        clearTimeout(this.toastTimer);
+      }
+      this.toastTimer = setTimeout(() => {
+        this.toastMsg = '';
+        this.toastTimer = -1;
+      }, 2200);
     }
-    this.toastTimer = setTimeout(() => {
-      this.toastMsg = '';
-      this.toastTimer = -1;
-    }, 2200);
   }
 
   /**
@@ -451,7 +484,165 @@ struct Index {
     }, 2500);
   }
 
+  private refreshMediaStats(): void {
+    const st = this.repo.mediaStorageStats(this.doc);
+    const mb = (bytes: number): string => bytes >= 1048576
+      ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(0, Math.round(bytes / 1024))} KB`;
+    let text: string = `${st.files} 个文件 · 共 ${mb(st.totalBytes)}`;
+    if (st.orphanFiles > 0) {
+      text += ` · 可清理 ${st.orphanFiles} 个（${mb(st.orphanBytes)}）`;
+    }
+    this.mediaStatsText = text;
+  }
+
+  private handleCleanupMedia(): void {
+    if (this.syncing) {
+      this.toast('同步进行中，请稍后再清理');
+      return;
+    }
+    const st = this.repo.mediaStorageStats(this.doc);
+    if (st.orphanFiles <= 0) {
+      this.toast('没有可清理的未引用图片');
+      this.refreshMediaStats();
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '清理未引用图片',
+      message: `将删除 ${st.orphanFiles} 个未被任何豆子/记录引用的媒体文件，释放约 ${Math.max(1, Math.round(st.orphanBytes / 1024))} KB，不可恢复。`,
+      autoCancel: true,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '清理',
+        fontColor: this.t().danger,
+        action: () => {
+          const res = this.repo.cleanupOrphanMedia(this.doc);
+          this.refreshMediaStats();
+          this.toast(res.removedFiles > 0
+            ? `已清理 ${res.removedFiles} 个文件，释放 ${Math.max(1, Math.round(res.freedBytes / 1024))} KB`
+            : '没有可清理的文件');
+        }
+      }
+    });
+  }
+
+  private openSettingsSheet(): void {
+    this.refreshMediaStats();
+    if (this.ctx !== null) {
+      const ctx: common.UIAbilityContext = this.ctx;
+      loadRecentErrors(ctx).then((list: RecentError[]) => {
+        this.recentErrorsText = formatRecentErrors(list);
+      });
+    }
+    this.settingsOpen = true;
+  }
+
+  private async testSyncConnection(): Promise<void> {
+    if (this.syncing) {
+      return;
+    }
+    if (this.syncUrl.trim() === '') {
+      this.toast('请先填写 NAS 同步地址');
+      return;
+    }
+    this.syncing = true;
+    this.syncMsg = '测试连接中…';
+    const ver: ServerVersionOutcome = await this.repo.fetchServerVersion(this.syncUrl, this.syncToken);
+    this.serverVersionText = ver.ok ? `服务端 v${ver.version}` : `服务端版本未知（${ver.message}）`;
+    const peek: SyncOutcome = await this.repo.fetchRemoteSnapshot(this.syncUrl, this.syncToken);
+    this.syncing = false;
+    if (peek.ok) {
+      if (peek.doc === null) {
+        this.syncMsg = '';
+        this.toast(`连接成功（${this.serverVersionText}）：服务器暂无同步数据`);
+      } else {
+        const d: Date = new Date(peek.doc.updatedAt || 0);
+        const t: string = peek.doc.updatedAt > 0
+          ? `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : '未知';
+        this.syncMsg = '';
+        this.toast(`连接成功（${this.serverVersionText}）：服务器有 ${peek.doc.beans.length} 豆 · ${peek.doc.shots.length} 杯 · 更新 ${t}`);
+      }
+    } else {
+      this.syncMsg = '连接失败';
+      this.toast(`连接失败：${peek.message}`);
+      if (this.ctx !== null) {
+        recordRecentError(this.ctx, '同步测试', peek.message);
+      }
+    }
+  }
+
+  private handleClearRecentErrors(): void {
+    if (this.ctx !== null) {
+      clearRecentErrors(this.ctx);
+    }
+    this.recentErrorsText = '';
+    this.toast('已清空最近错误记录');
+  }
+
+  private fmtSyncTime(ms: number): string {
+    if (!ms || ms <= 0) {
+      return '未知';
+    }
+    const d: Date = new Date(ms);
+    return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  private showSyncConflictDialog(remote: AppDoc): void {
+    const localDoc = this.doc;
+    const msg: string = `本机：${localDoc.beans.length} 豆 · ${localDoc.shots.length} 杯 · 更新 ${this.fmtSyncTime(localDoc.updatedAt)}\n` +
+      `服务器：${remote.beans.length} 豆 · ${remote.shots.length} 杯 · 更新 ${this.fmtSyncTime(remote.updatedAt)}\n` +
+      '两者都有新修改，请选择处理方式：';
+    this.getUIContext().showActionSheet({
+      title: '发现同步冲突',
+      message: msg,
+      autoCancel: true,
+      sheets: [
+        {
+          title: '合并两者（推荐）',
+          action: () => {
+            this.performSync(false, 'merge', null);
+          }
+        },
+        {
+          title: '保留本机并覆盖服务器',
+          action: () => {
+            this.performSync(false, 'local', null);
+          }
+        },
+        {
+          title: '采用服务器数据（放弃本机改动）',
+          action: () => {
+            this.performSync(false, 'remote', remote);
+          }
+        }
+      ]
+    });
+  }
+
   private async doSync(manual: boolean): Promise<void> {
+    if (this.syncing) {
+      this.syncPending = true;
+      return;
+    }
+    const localDirty: boolean = this.docRev !== this.lastSyncedRev;
+    // 手动同步且本机/服务器在上次同步后都可能有改动时，先预检远端，弹出冲突选择
+    if (manual && localDirty && this.lastSyncAt > 0 &&
+      (this.doc.beans.length > 0 || this.doc.shots.length > 0)) {
+      this.syncing = true;
+      this.syncMsg = '检查同步冲突…';
+      const peek: SyncOutcome = await this.repo.fetchRemoteSnapshot(this.syncUrl, this.syncToken);
+      this.syncing = false;
+      if (peek.ok && peek.doc !== null && (peek.doc.beans.length > 0 || peek.doc.shots.length > 0) &&
+        (peek.doc.updatedAt || 0) > this.lastSyncAt) {
+        this.syncMsg = '';
+        this.showSyncConflictDialog(peek.doc);
+        return;
+      }
+      this.syncMsg = '';
+    }
+    await this.performSync(manual, 'merge', null);
+  }
+
+  private async performSync(manual: boolean, strategy: string, remoteDoc: AppDoc | null): Promise<void> {
     if (this.syncing) {
       this.syncPending = true;
       return;
@@ -461,7 +652,14 @@ struct Index {
     this.syncMsg = '同步中…';
     const startedRev: number = this.docRev;
     const localDirty: boolean = this.docRev !== this.lastSyncedRev;
-    const out: SyncOutcome = await this.repo.sync(this.doc, this.syncUrl, this.syncToken, localDirty);
+    let out: SyncOutcome;
+    if (strategy === 'remote' && remoteDoc !== null) {
+      out = { ok: true, message: '已采用服务器数据', doc: remoteDoc };
+    } else if (strategy === 'local') {
+      out = await this.repo.pushOverwrite(this.doc, this.syncUrl, this.syncToken);
+    } else {
+      out = await this.repo.sync(this.doc, this.syncUrl, this.syncToken, localDirty);
+    }
     const changedDuringSync: boolean = this.docRev !== startedRev;
     this.syncing = false;
 
@@ -482,17 +680,23 @@ struct Index {
           }
           this.nickInput = this.doc.nickname || '';
           this.rebuildAnalytics();
+          if (this.ctx !== null) {
+            syncScheduledReminders(this.ctx, this.doc.beans, this.restRules);
+          }
         }
         this.lastSyncAt = Date.now();
         this.lastSyncedRev = this.docRev;
         this.syncMsg = '已同步';
-        if (manual) {
+        if (manual || strategy !== 'merge') {
           this.toast(out.message);
         }
       }
     } else {
       this.syncMsg = out.message;
-      if (manual) {
+      if (this.ctx !== null) {
+        recordRecentError(this.ctx, '同步', out.message);
+      }
+      if (manual || strategy !== 'merge') {
         this.toast(out.message);
       }
     }
@@ -1115,6 +1319,9 @@ struct Index {
       }
     } catch (e) {
       hilog.warn(0x0C0F, TAG, 'autoBackfillMachineShots failed: %{public}s', `${e}`);
+      if (this.ctx !== null) {
+        recordRecentError(this.ctx, '自动补录', `${e}`);
+      }
     } finally {
       this.autoBackfillBusy = false;
     }
@@ -1342,6 +1549,34 @@ struct Index {
   }
 
   @Builder
+  aiProfileSheetBuilder() {
+    ProfileEditorSheet({
+      themeName: this.themeName,
+      machineHost: this.machineHost,
+      machineState: AppStorage.get<number>('oliwareMachineState') || 0,
+      profile: null,
+      fallbackTemp: 93,
+      prefillJson: this.aiProfilePrefillJson,
+      onClose: () => { this.aiProfileOpen = false; },
+      onSaved: (selectIdx: number, toastMsg: string) => {
+        this.aiProfileOpen = false;
+        this.tab = 0;
+        this.toast(toastMsg);
+        if (selectIdx >= 0 && this.machineHost.trim() !== '') {
+          const host: string = this.machineHost;
+          setTimeout(() => {
+            switchOliwareProfile(host, selectIdx);
+            AppStorage.setOrCreate<number>('oliwareProfileReloadRev', Date.now());
+          }, 450);
+        } else {
+          AppStorage.setOrCreate<number>('oliwareProfileReloadRev', Date.now());
+        }
+      },
+      onToast: (msg: string) => this.toast(msg)
+    })
+  }
+
+  @Builder
   beanFormSheetBuilder() {
     BeanFormSheet({
       initRev: this.beanFormInitRev,
@@ -1378,6 +1613,11 @@ struct Index {
       appVersionCode: this.appVersionCode,
       profileAliases: this.doc.profileAliases || {},
       knownProfiles: this.knownProfileNames(),
+      mediaStatsText: this.mediaStatsText,
+      onCleanupMedia: () => this.handleCleanupMedia(),
+      serverVersionText: this.serverVersionText,
+      recentErrorsText: this.recentErrorsText,
+      onClearErrors: () => this.handleClearRecentErrors(),
       syncUrl: $syncUrl,
       syncToken: $syncToken,
       autoSync: $autoSync,
@@ -1411,6 +1651,7 @@ struct Index {
         this.persistSyncSettings();
         this.doSync(true);
       },
+      onTestSync: () => { this.testSyncConnection(); },
       onExportBackup: () => this.handleExportBackup(),
       onImportBackup: () => this.handleImportBackup(),
       onBackupMachine: () => this.handleBackupMachine(),
@@ -1432,6 +1673,7 @@ struct Index {
       Text('这包豆实际还剩多少克？填了就以此为校准点反推已用量，留空保存可取消校准。')
         .tinyText(this.t().muted).margin({ top: 6 })
       TextInput({ text: this.calibVal, placeholder: '如 86' })
+        .placeholderFont({ size: 13 })
         .type(InputType.NUMBER_DECIMAL)
         .height(42).fontSize(15)
         .fontColor(this.t().ink).placeholderColor(this.t().faint)
@@ -1468,6 +1710,7 @@ struct Index {
         .tinyText(this.t().muted).margin({ top: 6 })
       Text('烘焙日期（YYYY-MM-DD）').tinyText(this.t().muted).margin({ top: 12 })
       TextInput({ text: this.repurchaseDate, placeholder: '如 2026-12-24' })
+        .placeholderFont({ size: 13 })
         .height(40).fontSize(14)
         .fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field).borderRadius(9)
@@ -1477,6 +1720,7 @@ struct Index {
         Column() {
           Text('包装克重 (g)').tinyText(this.t().muted)
           TextInput({ text: this.repurchasePackG, placeholder: '250' })
+            .placeholderFont({ size: 13 })
             .type(InputType.NUMBER_DECIMAL)
             .height(40).fontSize(14)
             .fontColor(this.t().ink).placeholderColor(this.t().faint)
@@ -1487,6 +1731,7 @@ struct Index {
         Column() {
           Text('价格 (元)').tinyText(this.t().muted)
           TextInput({ text: this.repurchasePackPrice, placeholder: '选填' })
+            .placeholderFont({ size: 13 })
             .type(InputType.NUMBER_DECIMAL)
             .height(40).fontSize(14)
             .fontColor(this.t().ink).placeholderColor(this.t().faint)
@@ -1497,6 +1742,7 @@ struct Index {
       }.width('100%').margin({ top: 10 })
       Text('批次备注（选填）').tinyText(this.t().muted).margin({ top: 10 })
       TextInput({ text: this.repurchaseNote, placeholder: '如 双十二活动 / 换了新产季' })
+        .placeholderFont({ size: 13 })
         .height(40).fontSize(14)
         .fontColor(this.t().ink).placeholderColor(this.t().faint)
         .backgroundColor(this.t().field).borderRadius(9)
@@ -1529,12 +1775,12 @@ struct Index {
   header() {
     Row() {
       Row({ space: this.isWide() ? 10 : 6 }) {
-        Text('萃志').fontSize(this.isWide() ? 20 : 18).fontWeight(FontWeight.Bold).fontColor(this.t().ink).letterSpacing(0.8)
+        Text('豆迹').fontSize(this.isWide() ? 20 : 18).fontWeight(FontWeight.Bold).fontColor(this.t().ink).letterSpacing(0.8)
         if (this.isWide()) {
           Row().width(1).height(14).backgroundColor(this.t().line)
           Row({ space: 5 }) {
             Text('ESPRESSO LOG').fontSize(10).fontColor(this.t().muted).letterSpacing(1.2)
-            Text(`v${this.appVersionName}`).fontSize(9.5).fontColor(this.t().faint)
+            Text(`v${this.appVersionName}`).fontSize(10).fontColor(this.t().faint)
           }
           .alignItems(VerticalAlign.Center)
         } else {
@@ -1545,7 +1791,7 @@ struct Index {
       Blank()
       Row({ space: 8 }) {
         Text(this.syncLabel())
-          .fontSize(11.5)
+          .fontSize(12)
           .fontColor(this.syncing ? this.t().warn : (this.syncMsg === '已同步' ? this.t().ok : this.t().muted))
           .height(32).padding({ left: 12, right: 12 })
           .textAlign(TextAlign.Center)
@@ -1555,36 +1801,43 @@ struct Index {
           .onClick(() => this.doSync(true))
         Row() {
           SymbolGlyph($r('sys.symbol.gearshape'))
-            .fontSize(20)
+            .fontSize(22)
             .fontColor([this.t().ink])
         }
-        .width(44).height(44)
+        .width(40).height(40)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .backgroundColor(this.t().field)
         .border({ width: 1, color: this.t().line })
-        .borderRadius(22)
-        .onClick(() => { this.settingsOpen = true; })
+        .borderRadius(20)
+        .onClick(() => this.openSettingsSheet())
       }
     }
     .width('100%')
     .padding({ left: this.isWide() ? 22 : 16, right: this.isWide() ? 18 : 14, top: 10, bottom: 10 })
     .backgroundColor(this.t().screen)
     .border({ width: { bottom: 1 }, color: this.t().line })
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
   }
 
   @Builder
   navRail() {
     Column() {
-      Text('萃').fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.t().brand)
-        .width(34).height(34).textAlign(TextAlign.Center)
-        .borderRadius(17).backgroundColor(this.t().soft)
-        .border({ width: 1, color: this.t().line })
-        .margin({ top: 10, bottom: 14 })
-      this.railItem(0, '✎', '记一杯')
-      this.railItem(1, '◉', '豆仓')
-      this.railItem(2, '☰', '记录')
-      this.railItem(3, '▤', '看板')
+      Column() {
+        Image($r('app.media.coffee_drop'))
+          .width(16).height(20)
+          .objectFit(ImageFit.Contain)
+      }
+      .width(34).height(34)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .borderRadius(17).backgroundColor(this.t().soft)
+      .border({ width: 1, color: this.t().line })
+      .margin({ top: 10, bottom: 14 })
+      this.railItem(0, $r('sys.symbol.cup'), $r('sys.symbol.cup_fill'), '萃取')
+      this.railItem(1, $r('sys.symbol.leaf'), $r('sys.symbol.leaf_fill'), '豆仓')
+      this.railItem(2, $r('sys.symbol.doc_text'), $r('sys.symbol.doc_text_fill'), '记录')
+      this.railItem(3, $r('sys.symbol.histogram'), $r('sys.symbol.histogram_fill'), '看板')
     }
     .width(56).height('100%')
     .alignItems(HorizontalAlign.Center)
@@ -1594,40 +1847,45 @@ struct Index {
   }
 
   @Builder
-  railItem(idx: number, icon: string, label: string) {
-    Column({ space: 2 }) {
-      Text(icon).fontSize(15).fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
-      Text(label).fontSize(9.5).fontWeight(this.tab === idx ? FontWeight.Bold : FontWeight.Normal)
+  railItem(idx: number, iconRes: Resource, activeIconRes: Resource, label: string) {
+    Column({ space: 3 }) {
+      SymbolGlyph(this.tab === idx ? activeIconRes : iconRes)
+        .fontSize(21)
+        .fontColor([this.tab === idx ? this.t().onBrand : this.t().muted])
+      Text(label).fontSize(10).fontWeight(this.tab === idx ? FontWeight.Bold : FontWeight.Normal)
         .fontColor(this.tab === idx ? this.t().onBrand : this.t().muted)
     }
-    .width(44).height(46).justifyContent(FlexAlign.Center).borderRadius(14)
+    .width(44).height(48).justifyContent(FlexAlign.Center).borderRadius(12)
     .backgroundColor(this.tab === idx ? this.t().brand : Color.Transparent)
-    .margin({ bottom: 5 })
+    .margin({ bottom: 6 })
     .onClick(() => { this.tab = idx; })
   }
 
   @Builder
   tabBar() {
     Row() {
-      this.tabItem(0, '✎', '记一杯')
-      this.tabItem(1, '◉', '豆仓')
-      this.tabItem(2, '☰', '记录')
-      this.tabItem(3, '▤', '看板')
+      this.tabItem(0, $r('sys.symbol.cup'), $r('sys.symbol.cup_fill'), '萃取')
+      this.tabItem(1, $r('sys.symbol.leaf'), $r('sys.symbol.leaf_fill'), '豆仓')
+      this.tabItem(2, $r('sys.symbol.doc_text'), $r('sys.symbol.doc_text_fill'), '记录')
+      this.tabItem(3, $r('sys.symbol.histogram'), $r('sys.symbol.histogram_fill'), '看板')
     }
-    .width('100%').height(58)
+    .width('100%').height(60)
     .backgroundColor(this.t().screen)
     .border({ width: { top: 1 }, color: this.t().line })
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
   }
 
   @Builder
-  tabItem(idx: number, icon: string, label: string) {
+  tabItem(idx: number, iconRes: Resource, activeIconRes: Resource, label: string) {
     Column() {
       Row()
         .width(24).height(2.5).borderRadius(2)
         .backgroundColor(this.tab === idx ? this.t().brand : Color.Transparent)
-        .margin({ bottom: 5 })
-      Text(icon).fontSize(16).fontColor(this.tab === idx ? this.t().brand : this.t().faint)
-      Text(label).fontSize(10.5).fontWeight(this.tab === idx ? FontWeight.Bold : FontWeight.Normal)
+        .margin({ bottom: 4 })
+      SymbolGlyph(this.tab === idx ? activeIconRes : iconRes)
+        .fontSize(22)
+        .fontColor([this.tab === idx ? this.t().brand : this.t().faint])
+      Text(label).fontSize(11).fontWeight(this.tab === idx ? FontWeight.Bold : FontWeight.Normal)
         .fontColor(this.tab === idx ? this.t().ink : this.t().faint).margin({ top: 2 })
     }
     .layoutWeight(1).height('100%').justifyContent(FlexAlign.Start)
@@ -1669,7 +1927,7 @@ struct Index {
           customTags: this.doc.customTags,
           machineHost: this.machineHost,
           profileAliases: this.doc.profileAliases || {},
-          onOpenSettings: () => { this.settingsOpen = true; },
+          onOpenSettings: () => this.openSettingsSheet(),
           getCurrentBean: (): Bean | null => this.currentBean(),
           getBeanShots: (beanId: string): Shot[] => this.analytics.shotsByBean.get(beanId) || [],
           getEditTarget: (): Shot | null => this.editTargetShot,
@@ -1786,6 +2044,7 @@ struct Index {
           rev: this.uiRev,
           themeName: this.themeName,
           isWide: this.isWide(),
+          chartWidth: this.chartWidth(),
           beans: this.doc.beans,
           modes: this.doc.modes,
           cmpBase: this.doc.cmpBase,
@@ -1857,13 +2116,14 @@ struct Index {
               this.pageContent()
             }
             .width('100%')
-            .constraintSize({ maxWidth: 1240 })
+            .constraintSize({ maxWidth: 1080 })
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Center)
           }
           .width('100%').height('100%').layoutWeight(1)
         }
         .width('100%').height('100%').backgroundColor(this.t().bg)
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       } else {
         Column() {
           this.header()
@@ -1871,13 +2131,14 @@ struct Index {
           this.tabBar()
         }
         .width('100%').height('100%').backgroundColor(this.t().bg)
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       }
 
       // 4 个独立挂载点分别绑定原生 bindSheet，支持下拉关闭、键盘避让与宽屏居中模态
       Column().width(0).height(0)
         .bindSheet($$this.beanPickerOpen, this.beanPickerSheetBuilder(), {
-          width: this.isWide() ? 640 : '100%',
-          height: this.isWide() ? '92%' : SheetSize.LARGE,
+          width: this.isWide() ? 636 : '100%',
+          height: this.isWide() ? '89%' : SheetSize.LARGE,
           dragBar: true,
           showClose: false,
           preferType: SheetType.CENTER,
@@ -1886,9 +2147,20 @@ struct Index {
         })
 
       Column().width(0).height(0)
+        .bindSheet($$this.aiProfileOpen, this.aiProfileSheetBuilder(), {
+          width: this.isWide() ? 636 : '100%',
+          height: this.isWide() ? '89%' : SheetSize.LARGE,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.CENTER,
+          backgroundColor: this.t().bg,
+          onDisappear: () => { this.aiProfileOpen = false; }
+        })
+
+      Column().width(0).height(0)
         .bindSheet($$this.beanFormOpen, this.beanFormSheetBuilder(), {
-          width: this.isWide() ? 640 : '100%',
-          height: this.isWide() ? '92%' : SheetSize.LARGE,
+          width: this.isWide() ? 636 : '100%',
+          height: this.isWide() ? '89%' : SheetSize.LARGE,
           dragBar: true,
           showClose: false,
           preferType: SheetType.CENTER,
@@ -1898,8 +2170,8 @@ struct Index {
 
       Column().width(0).height(0)
         .bindSheet($$this.settingsOpen, this.settingsSheetBuilder(), {
-          width: this.isWide() ? 640 : '100%',
-          height: this.isWide() ? '92%' : SheetSize.LARGE,
+          width: this.isWide() ? 636 : '100%',
+          height: this.isWide() ? '89%' : SheetSize.LARGE,
           dragBar: true,
           showClose: false,
           preferType: SheetType.CENTER,
@@ -1952,6 +2224,11 @@ struct Index {
           aiModel: this.aiModel,
           profileAliases: this.doc.profileAliases || {},
           onExportSingleShot: (s: Shot) => this.handleExportSingleShot(s),
+          onApplyAiProfile: (jsonText: string) => {
+            this.aiProfilePrefillJson = jsonText;
+            this.detailId = '';
+            this.aiProfileOpen = true;
+          },
           getBeanObj: (): Bean | null => {
             const ds: Shot | null = this.detailShot();
             if (ds === null) return null;
