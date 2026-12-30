@@ -107,6 +107,7 @@ struct Index {
   @State syncToken: string = '';
   @State autoSync: boolean = true;
   @State machineHost: string = '';
+  @StorageProp('oliwareMachineState') @Watch('onLiveMachineStateChange') liveMachineState: number = 0;
   @State machineProfileNames: string[] = [];
   @State aiBaseUrl: string = '';
   @State aiApiKey: string = '';
@@ -415,6 +416,25 @@ struct Index {
     }
     const i: number = Math.min(Math.max(0, this.beanIdx), this.doc.beans.length - 1);
     return this.doc.beans[i];
+  }
+
+  private async applySavedMachineProfile(host: string, selectIdx: number): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(() => resolve(), 450);
+    });
+    if (this.liveMachineState !== 0) {
+      this.toast('方案已保存，咖啡机非待机状态，未自动切换');
+    } else {
+      const ok: boolean = await switchOliwareProfile(host, selectIdx);
+      if (!ok) {
+        this.toast('方案已保存，但自动切换未生效，请手动切换');
+      }
+    }
+    AppStorage.setOrCreate<number>('oliwareProfileReloadRev', Date.now());
+  }
+
+  private onLiveMachineStateChange(): void {
+    // 机器状态由 MachineLiveCard 写入 AppStorage，这里仅保持共享状态同步
   }
 
   private toast(msg: string): void {
@@ -1553,21 +1573,22 @@ struct Index {
     ProfileEditorSheet({
       themeName: this.themeName,
       machineHost: this.machineHost,
-      machineState: AppStorage.get<number>('oliwareMachineState') || 0,
+      machineState: this.liveMachineState,
       profile: null,
       fallbackTemp: 93,
       prefillJson: this.aiProfilePrefillJson,
-      onClose: () => { this.aiProfileOpen = false; },
+      onClose: () => {
+        this.aiProfileOpen = false;
+        this.aiProfilePrefillJson = '';
+      },
       onSaved: (selectIdx: number, toastMsg: string) => {
         this.aiProfileOpen = false;
+        this.aiProfilePrefillJson = '';
         this.tab = 0;
         this.toast(toastMsg);
-        if (selectIdx >= 0 && this.machineHost.trim() !== '') {
-          const host: string = this.machineHost;
-          setTimeout(() => {
-            switchOliwareProfile(host, selectIdx);
-            AppStorage.setOrCreate<number>('oliwareProfileReloadRev', Date.now());
-          }, 450);
+        const host: string = this.machineHost.trim();
+        if (selectIdx >= 0 && host !== '') {
+          this.applySavedMachineProfile(host, selectIdx);
         } else {
           AppStorage.setOrCreate<number>('oliwareProfileReloadRev', Date.now());
         }
@@ -2154,7 +2175,10 @@ struct Index {
           showClose: false,
           preferType: SheetType.CENTER,
           backgroundColor: this.t().bg,
-          onDisappear: () => { this.aiProfileOpen = false; }
+          onDisappear: () => {
+            this.aiProfileOpen = false;
+            this.aiProfilePrefillJson = '';
+          }
         })
 
       Column().width(0).height(0)

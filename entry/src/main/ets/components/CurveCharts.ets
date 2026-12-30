@@ -1039,11 +1039,11 @@ export struct ScreenProfileSection {
         Row().width(7).height(7).borderRadius(4).backgroundColor(this.showPressure ? '#B6873C' : '#C7C0B5')
         Text('压力').fontSize(10.5).fontColor(this.showPressure ? this.t().ink : this.t().faint)
       }
-      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
       .margin({ right: 6, bottom: 6 })
       .backgroundColor(this.showPressure ? this.t().soft : this.t().field)
-      .border({ width: 1, color: this.showPressure ? '#D9C398' : this.t().line })
-      .borderRadius(14)
+      .border({ width: 1, color: this.showPressure ? '#D9C398' : this.t().line, radius: 8 })
+      .borderRadius(8)
       .onClick(() => { this.showPressure = !this.showPressure; })
 
       if (this.hasTargets()) {
@@ -1051,11 +1051,11 @@ export struct ScreenProfileSection {
           Row().width(9).height(2).backgroundColor(this.showTargets ? '#B6873C' : '#C7C0B5')
           Text('目标线').fontSize(10.5).fontColor(this.showTargets ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
         .backgroundColor(this.showTargets ? this.t().soft : this.t().field)
-        .border({ width: 1, color: this.showTargets ? '#D9C398' : this.t().line })
-        .borderRadius(14)
+        .border({ width: 1, color: this.showTargets ? '#D9C398' : this.t().line, radius: 8 })
+        .borderRadius(8)
         .onClick(() => { this.showTargets = !this.showTargets; })
       }
 
@@ -1063,11 +1063,11 @@ export struct ScreenProfileSection {
         Row().width(7).height(7).borderRadius(4).backgroundColor(this.showFlow ? '#2684AB' : '#C7C0B5')
         Text('泵流').fontSize(10.5).fontColor(this.showFlow ? this.t().ink : this.t().faint)
       }
-      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
       .margin({ right: 6, bottom: 6 })
       .backgroundColor(this.showFlow ? '#EBF5FA' : this.t().field)
-      .border({ width: 1, color: this.showFlow ? '#B7D9E8' : this.t().line })
-      .borderRadius(14)
+      .border({ width: 1, color: this.showFlow ? '#B7D9E8' : this.t().line, radius: 8 })
+      .borderRadius(8)
       .onClick(() => { this.showFlow = !this.showFlow; })
 
       if (this.hasWeight()) {
@@ -1075,11 +1075,11 @@ export struct ScreenProfileSection {
           Row().width(7).height(7).borderRadius(4).backgroundColor(this.showWeight ? '#2D7F62' : '#C7C0B5')
           Text('液重').fontSize(10.5).fontColor(this.showWeight ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
         .backgroundColor(this.showWeight ? this.t().okbg : this.t().field)
-        .border({ width: 1, color: this.showWeight ? this.t().okline : this.t().line })
-        .borderRadius(14)
+        .border({ width: 1, color: this.showWeight ? this.t().okline : this.t().line, radius: 8 })
+        .borderRadius(8)
         .onClick(() => { this.showWeight = !this.showWeight; })
       }
 
@@ -1088,11 +1088,11 @@ export struct ScreenProfileSection {
           Row().width(7).height(7).borderRadius(4).backgroundColor(this.showLiquidFlow ? '#0E9AA7' : '#C7C0B5')
           Text('液流 g/s').fontSize(10.5).fontColor(this.showLiquidFlow ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
         .backgroundColor(this.showLiquidFlow ? '#EAF7F8' : this.t().field)
-        .border({ width: 1, color: this.showLiquidFlow ? '#B5DFE3' : this.t().line })
-        .borderRadius(14)
+        .border({ width: 1, color: this.showLiquidFlow ? '#B5DFE3' : this.t().line, radius: 8 })
+        .borderRadius(8)
         .onClick(() => { this.showLiquidFlow = !this.showLiquidFlow; })
       }
 
@@ -1101,11 +1101,11 @@ export struct ScreenProfileSection {
           Row().width(7).height(7).borderRadius(4).backgroundColor(this.showResistance ? '#9B59B6' : '#C7C0B5')
           Text('粉饼阻力').fontSize(10.5).fontColor(this.showResistance ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
         .backgroundColor(this.showResistance ? '#F5EFF8' : this.t().field)
-        .border({ width: 1, color: this.showResistance ? '#D8C2E3' : this.t().line })
-        .borderRadius(14)
+        .border({ width: 1, color: this.showResistance ? '#D8C2E3' : this.t().line, radius: 8 })
+        .borderRadius(8)
         .onClick(() => { this.showResistance = !this.showResistance; })
       }
 
@@ -1114,11 +1114,11 @@ export struct ScreenProfileSection {
           Row().width(7).height(7).borderRadius(4).backgroundColor(this.showTemp ? '#D4882A' : '#C7C0B5')
           Text('温度').fontSize(10.5).fontColor(this.showTemp ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
         .backgroundColor(this.showTemp ? this.t().warnbg : this.t().field)
-        .border({ width: 1, color: this.showTemp ? this.t().warnline : this.t().line })
-        .borderRadius(14)
+        .border({ width: 1, color: this.showTemp ? this.t().warnline : this.t().line, radius: 8 })
+        .borderRadius(8)
         .onClick(() => { this.showTemp = !this.showTemp; })
       }
 
@@ -1127,11 +1127,11 @@ export struct ScreenProfileSection {
           Row().width(7).height(7).borderRadius(4).backgroundColor(this.showCompare ? '#7C5CBF' : '#C7C0B5')
           Text(`叠图·${this.compareLabel || '上一杯'}`).fontSize(10.5).fontColor(this.showCompare ? this.t().ink : this.t().faint)
         }
-        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .margin({ right: 6, bottom: 6 })
         .backgroundColor(this.showCompare ? '#F2EEFA' : this.t().field)
-        .border({ width: 1, color: this.showCompare ? '#D0C2EA' : this.t().line })
-        .borderRadius(14)
+        .border({ width: 1, color: this.showCompare ? '#D0C2EA' : this.t().line, radius: 8 })
+        .borderRadius(8)
         .onClick(() => { this.showCompare = !this.showCompare; })
       }
     }
@@ -1212,11 +1212,17 @@ export struct ScreenProfileSection {
 
           if (this.profile.samples.length >= 2) {
             Row({ space: 8 }) {
-              Button(this.playing ? '⏸' : '▶')
-                .type(ButtonType.Normal)
-                .width(36).height(32).fontSize(14).fontColor(this.t().onBrand)
-                .backgroundColor(this.t().brand).borderRadius(10).padding(0)
-                .onClick(() => this.toggleReplay())
+              Row() {
+                SymbolGlyph(this.playing ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                  .fontSize(15)
+                  .fontColor([this.t().onBrand])
+              }
+              .width(34).height(30)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .backgroundColor(this.t().brand)
+              .borderRadius(8)
+              .onClick(() => this.toggleReplay())
               Slider({
                 value: this.scrubMs < 0 ? 0 : this.scrubMs,
                 min: 0,
@@ -1235,7 +1241,7 @@ export struct ScreenProfileSection {
               Button(`${this.playSpeed}x`)
                 .type(ButtonType.Normal)
                 .height(28).fontSize(11).fontColor(this.t().ink)
-                .backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 10 }).borderRadius(10).padding({ left: 10, right: 10 })
+                .backgroundColor(this.t().card).border({ width: 1, color: this.t().line, radius: 8 }).borderRadius(8).padding({ left: 10, right: 10 })
                 .onClick(() => this.toggleSpeed())
             }
             .width('100%').margin({ top: 10 })
@@ -1389,14 +1395,17 @@ export struct ScreenProfileSection {
       // 4. 交互式回放控制条（播放/暂停 + 进度滑块 + 倍速 + 复位）
       if (this.profile.samples.length >= 2) {
         Row({ space: 8 }) {
-          Button(this.playing ? '⏸' : '▶')
-            .width(34).height(30)
-            .fontSize(13).fontWeight(FontWeight.Bold)
-            .fontColor(this.t().onBrand)
-            .backgroundColor(this.t().brand)
-            .borderRadius(15)
-            .padding(0)
-            .onClick(() => this.toggleReplay())
+          Row() {
+            SymbolGlyph(this.playing ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+              .fontSize(14)
+              .fontColor([this.t().onBrand])
+          }
+          .width(32).height(28)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .backgroundColor(this.t().brand)
+          .borderRadius(8)
+          .onClick(() => this.toggleReplay())
 
           Slider({
             value: this.scrubMs < 0 ? 0 : this.scrubMs,
@@ -1421,8 +1430,8 @@ export struct ScreenProfileSection {
             .height(26)
             .fontSize(11).fontColor(this.t().ink)
             .backgroundColor(this.t().field)
-            .border({ width: 1, color: this.t().line })
-            .borderRadius(13)
+            .border({ width: 1, color: this.t().line, radius: 8 })
+            .borderRadius(8)
             .padding({ left: 9, right: 9 })
             .onClick(() => this.toggleSpeed())
 

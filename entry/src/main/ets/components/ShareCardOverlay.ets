@@ -311,7 +311,7 @@ export struct ShareCardOverlay {
           if (t.text.trim() !== '') {
             trimmed.push({
               role: t.role,
-              text: t.text.slice(0, 4000),
+              text: t.text.slice(0, 8000),
               display: t.display
             });
           }
@@ -615,6 +615,10 @@ export struct ShareCardOverlay {
   }
 
   private handleApplyAiProfile(): void {
+    if (this.aiBusy) {
+      this.onToast('AI 仍在输出，请等待完成后再应用方案');
+      return;
+    }
     const json: string = this.extractProfileJson();
     if (json === '') {
       this.onToast('AI 结果里没有可用的方案 JSON（需包含 ```json 代码块），可重新分析或复制提示词调整后重试');
@@ -776,6 +780,7 @@ export struct ShareCardOverlay {
             .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.t().onBrand)
             .padding({ left: 9, right: 9, top: 4, bottom: 4 })
             .backgroundColor(this.t().brand).borderRadius(7)
+            .opacity(this.aiBusy ? 0.5 : 1)
             .onClick(() => this.handleApplyAiProfile())
           Text('导出评估')
             .fontSize(12).fontColor(this.t().brand)

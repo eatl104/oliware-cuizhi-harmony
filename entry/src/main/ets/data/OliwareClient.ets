@@ -1261,6 +1261,7 @@ interface RawOliwareImportStep {
   r?: number;
   exit?: string;
   exit_value?: number;
+  exit_val?: number;
 }
 
 interface RawOliwareImportJson {
@@ -1670,7 +1671,7 @@ export function parseOliwareProfileJson(rawText: string): OliwareProfileDraft | 
     if (!j || !Array.isArray(j.steps) || j.steps.length === 0) {
       return null;
     }
-    const mode: number = (j.mode === 'flow' || j.mode === 1) ? 1 : 0;
+    const mode: number = (String(j.mode !== undefined ? j.mode : '').toLowerCase() === 'flow' || j.mode === 1) ? 1 : 0;
     const tcRaw: number = j.temp_c !== undefined ? j.temp_c : (j.tc !== undefined ? j.tc : 92);
     const twRaw: number = j.target_weight_g !== undefined ? j.target_weight_g : (j.tw !== undefined ? j.tw : 0);
     const preRaw: number = j.preinf_sec !== undefined ? j.preinf_sec : (j.pre !== undefined ? j.pre : 0);
@@ -1691,7 +1692,8 @@ export function parseOliwareProfileJson(rawText: string): OliwareProfileDraft | 
       const rRaw: number = st.ramp_sec !== undefined ? st.ramp_sec : (st.r !== undefined ? st.r : 0);
       const r: number = Math.max(0, Math.min(d, Math.min(60, Math.round(Number(rRaw)) || 0)));
       const ex: string = String(st.exit !== undefined ? st.exit : 'time').toLowerCase();
-      const evNum: number = Number(st.exit_value) || 0;
+      const evRaw: number = st.exit_value !== undefined ? Number(st.exit_value) : Number(st.exit_val);
+      const evNum: number = isNaN(evRaw) ? 0 : evRaw;
       let cond: number = 0;
       let exitVal: number = 0;
       if (ex === 'weight' && evNum >= 3) {

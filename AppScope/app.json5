@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.disx.coffeelog",
     "vendor": "disx",
-    "versionCode": 3000000,
-    "versionName": "3.0.0",
+    "versionCode": 3000016,
+    "versionName": "3.0.16",
     "icon": "$media:layered_image",
     "label": "$string:app_name",
     "configuration": "$profile:configuration"

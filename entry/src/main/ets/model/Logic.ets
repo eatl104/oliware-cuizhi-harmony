@@ -2919,7 +2919,7 @@ export function buildAiBrewPrompt(bean: Bean | null, shot: Shot, sameBeanShots: 
   }
 
   lines.push('');
-  lines.push('请按以下结构简明回复（控制在 400 字以内）：');
+  lines.push('请按以下结构简明回复（文字部分控制在 350 字以内，末尾 JSON 不计入字数）：');
   lines.push('1. 萃取状态诊断（结合机内设定分段、有效出液时长、液流、阻力与养豆期判断，勿把柔压方案的目标限压误判为建压不足）；');
   lines.push('2. 下一杯最优先的单一调整项（明确数值方向，例如研磨粗/细、水温或液重，一次尽量只动一个核心变量）；');
   lines.push('3. 若仍不理想时的备选微调方案；');

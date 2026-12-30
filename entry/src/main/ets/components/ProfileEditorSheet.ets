@@ -46,7 +46,7 @@ export struct ProfileEditorSheet {
   @Prop machineState: number = 0;
   @Prop profile: OliwareProfileItem | null = null;
   @Prop fallbackTemp: number = 93;
-  @Prop prefillJson: string = '';
+  @Prop @Watch('onPrefillJsonChange') prefillJson: string = '';
 
   onClose: () => void = () => {};
   onSaved: (selectIdx: number, toastMsg: string) => void = () => {};
@@ -91,6 +91,7 @@ export struct ProfileEditorSheet {
   private redoStack: EditorSnapshot[] = [];
   private originalSnap: EditorSnapshot | null = null;
   private lastDragHapticAt: number = 0;
+  private appliedPrefill: string = '';
 
   private t(): Theme {
     return themeOf(this.themeName);
@@ -98,21 +99,52 @@ export struct ProfileEditorSheet {
 
   aboutToAppear(): void {
     this.closed = false;
+    this.appliedPrefill = '';
     this.initFromProp();
-    if (this.prefillJson.trim() !== '') {
-      this.importText = this.prefillJson.trim();
-      this.importOpen = true;
-      this.handleImportJson();
-    }
+    this.consumePrefillJson();
     this.hydratePromise = this.hydrateFromMachineBin();
   }
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.appliedPrefill = '';
     if (this.confirmDelTimer !== -1) {
       clearTimeout(this.confirmDelTimer);
       this.confirmDelTimer = -1;
     }
+  }
+
+  private onPrefillJsonChange(): void {
+    if (this.closed) {
+      return;
+    }
+    if (this.prefillJson.trim() === '') {
+      this.appliedPrefill = '';
+      return;
+    }
+    this.consumePrefillJson();
+  }
+
+  private consumePrefillJson(): void {
+    const raw: string = this.prefillJson.trim();
+    if (raw === '' || raw === this.appliedPrefill) {
+      return;
+    }
+    this.appliedPrefill = raw;
+    const parsed: OliwareProfileDraft | null = parseOliwareProfileJson(raw);
+    if (parsed === null) {
+      this.onToast('AI 方案 JSON 解析失败，请重新生成或手动粘贴导入');
+      return;
+    }
+    this.applyDraft(parsed);
+    this.importText = '';
+    this.importOpen = false;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.undoDepth = 0;
+    this.redoDepth = 0;
+    this.originalSnap = this.captureSnapshot();
+    this.onToast(`已载入 AI 建议方案「${parsed.name}」（${parsed.steps.length}段），可微调后另存为新方案`);
   }
 
   private hapticLight(): void {

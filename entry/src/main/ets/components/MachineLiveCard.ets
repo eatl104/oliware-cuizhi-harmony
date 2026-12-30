@@ -117,6 +117,7 @@ export struct MachineLiveCard {
   private recProfileName: string = '';
   private recBrewTarget: number = 0;
   private recBrewEndMs: number = 0;
+  private recPumpStopWeight: number = 0;
   private dripSettling: boolean = false;
   private dripSettleEndMs: number = 0;
   private dripLastGainMs: number = 0;
@@ -534,6 +535,7 @@ export struct MachineLiveCard {
     this.dripSettleEndMs = 0;
     this.dripLastGainMs = 0;
     this.recBrewEndMs = 0;
+    this.recPumpStopWeight = 0;
     this.doseArmed = false;
     this.doseStableAt = 0;
     this.heldYield = -1;
@@ -725,6 +727,7 @@ export struct MachineLiveCard {
         this.recBrewEndMs = this.recSamples.length > 0
           ? this.recSamples[this.recSamples.length - 1].ms
           : Math.max(0, Date.now() - this.recStartWallMs);
+        this.recPumpStopWeight = this.recPeakWeight;
         if (f.scaleConnected) {
           const nowMs: number = Date.now();
           this.dripSettling = true;
@@ -749,23 +752,30 @@ export struct MachineLiveCard {
     }
 
     // 停泵余液结算窗口：持续吸收滴入杯中的余液（不增加萃取时长），稳定 1.5s / 满 3.5s / 拿杯即结算
+    // 增加异常毛重/跳变保护：单帧涨幅 ≤ 8g、相对停泵瞬间总增幅 ≤ 12g、绝对值 ≤ 150g，防止如 30g→220.6g 垂直尖峰
     if (this.recording && this.dripSettling) {
       const nowMs: number = Date.now();
+      const maxAllowedDrip: number = this.recPumpStopWeight >= 5
+        ? Math.min(150, this.recPumpStopWeight + 12)
+        : 150;
       let cupLifted: boolean = false;
       if (f.scaleConnected) {
         const netW: number = Math.round(Math.max(0, f.weight - this.recStartW) * 10) / 10;
         if (this.recPeakWeight >= 3.0 && netW < this.recPeakWeight - 2.0) {
           cupLifted = true;
-        } else if (netW >= this.recPeakWeight + 0.1) {
+        } else if (netW >= this.recPeakWeight + 0.1 && netW <= maxAllowedDrip && (netW - this.recPeakWeight) <= 8.0) {
           this.recPeakWeight = netW;
           this.dripLastGainMs = nowMs;
           this.heldYield = netW;
         }
       }
-      if (f.lastShotWeight !== undefined && f.lastShotWeight > this.recPeakWeight) {
-        this.recPeakWeight = Math.round(f.lastShotWeight * 10) / 10;
-        this.dripLastGainMs = nowMs;
-        this.heldYield = this.recPeakWeight;
+      if (f.lastShotWeight !== undefined) {
+        const lsw: number = Math.round(f.lastShotWeight * 10) / 10;
+        if (lsw > this.recPeakWeight && lsw <= maxAllowedDrip && (lsw - this.recPeakWeight) <= 8.0) {
+          this.recPeakWeight = lsw;
+          this.dripLastGainMs = nowMs;
+          this.heldYield = lsw;
+        }
       }
       if (cupLifted || (nowMs - this.dripLastGainMs >= 1500) || nowMs >= this.dripSettleEndMs) {
         this.finishRecording();
@@ -773,10 +783,17 @@ export struct MachineLiveCard {
     }
 
     if (f.state === 3 && !this.recording) {
-      if (f.lastShotWeight !== undefined && f.lastShotWeight > this.heldYield) {
-        this.heldYield = Math.round(f.lastShotWeight * 10) / 10;
+      if (f.lastShotWeight !== undefined) {
+        const lsw: number = Math.round(f.lastShotWeight * 10) / 10;
+        const withinGuard: boolean = lsw > 0 && lsw <= 150 && (this.heldYield <= 0 || (lsw - this.heldYield) <= 12.0);
+        if (withinGuard && lsw > this.heldYield) {
+          this.heldYield = lsw;
+        }
       } else if (this.prevState !== 3 && this.heldYield < 0 && f.scaleConnected) {
-        this.heldYield = Math.max(0, Math.round(f.weight * 10) / 10);
+        const w: number = Math.max(0, Math.round(f.weight * 10) / 10);
+        if (w <= 150) {
+          this.heldYield = w;
+        }
       }
     }
     this.prevState = f.state;
